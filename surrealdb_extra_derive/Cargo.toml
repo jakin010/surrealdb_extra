@@ -25,3 +25,6 @@ proc-macro-crate = "3.5.0"
 
 [dev-dependencies]
 surrealdb_extra = { path = "../surrealdb_extra" }
+
+[lints]
+workspace = true

@@ -61,7 +61,7 @@ enum One {
 
 // explicit crate path
 pub(crate) mod alias {
-    pub use surrealdb_extra::types as t;
+    pub(crate) use surrealdb_extra::types as t;
 }
 #[derive(Debug, PartialEq, SurrealValueRepr)]
 #[repr(u8)]

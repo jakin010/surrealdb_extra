@@ -15,3 +15,26 @@ serde = { version = "1.0.229" }
 [workspace.package]
 version = "0.13.1"
 edition = "2024"
+
+[workspace.lints.rust]
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"
+needless_pass_by_value = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+format_push_string = "warn"
+match_wildcard_for_single_variants = "warn"
+return_self_not_must_use = "warn"
+ref_option = "warn"
+implicit_hasher = "warn"
+# A file is named after its main type, also when the folder has that name
+# (`template/template.rs`).
+module_inception = "allow"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "warn"

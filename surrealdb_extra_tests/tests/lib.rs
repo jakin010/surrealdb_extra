@@ -14,7 +14,7 @@ pub struct Test1;
 
 #[test]
 fn table_derive_init() {
-    assert_eq!("test_test", Test1::TABLE_NAME)
+    assert_eq!("test_test", Test1::TABLE_NAME);
 }
 
 #[allow(dead_code)]
@@ -43,7 +43,7 @@ fn table_default_name_record_id() {
 }
 
 mod renamed {
-    pub use surrealdb_extra as extra;
+    pub(crate) use surrealdb_extra as extra;
 }
 
 #[allow(dead_code)]
