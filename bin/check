@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Runs every local check, as one gate before pushing. Works from any folder.
+#
+# Usage:
+#   bin/check          every check
+#   bin/check --fast   skips the checks that need external services (none here)
+#   bin/check --help   prints this
+#
+# A failed check doesn't stop the others; the summary lists each one, and the
+# exit status is 1 if any failed.
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
+
+fast=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    -h | --help) usage; exit 0 ;;
+    --fast) fast=1; shift ;;
+    *) echo "bin/check: unknown argument $1; see bin/check --help" >&2; exit 1 ;;
+  esac
+done
+cd "$root" || exit 1
+
+results=()
+failed=0
+run() {
+  local name=$1; shift
+  echo "== $name"
+  if "$@"; then results+=("ok    $name"); else results+=("FAIL  $name"); failed=1; fi
+}
+
+run "format" cargo fmt --all --check
+run "lint"   cargo clippy --workspace --all-targets --all-features --quiet -- -D warnings
+run "tests"  cargo test --workspace --all-features --quiet
+run "no features" cargo clippy -p surrealdb_extra --no-default-features --quiet -- -D warnings
+run "only table" cargo clippy -p surrealdb_extra --no-default-features --features table --quiet -- -D warnings
+run "only repr"  cargo clippy -p surrealdb_extra --no-default-features --features repr --quiet -- -D warnings
+run "docs"   env RUSTDOCFLAGS="-D warnings" cargo doc -p surrealdb_extra -p surrealdb_extra_derive --all-features --no-deps --quiet
+# Each crate's README.md and crates-io.md link to these two; crates.io shows
+# crates-io.md, the doctests compile README.md.
+run "readme copy" cmp README.md crates-io.md
+# No check needs an external service: database tests run embedded SurrealDB.
+# --fast is kept so the command is the same in every project.
+
+echo
+printf '%s\n' "${results[@]}"
+exit "$failed"

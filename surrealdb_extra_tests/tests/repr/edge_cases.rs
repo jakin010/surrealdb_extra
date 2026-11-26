@@ -133,7 +133,7 @@ fn float_decimal_none_null() {
         Value::String("7".into()),
     ] {
         let r = Status::from_value(v.clone());
-        println!("{v:?} -> {:?}", r.as_ref().map_err(|e| e.to_string()));
+        println!("{v:?} -> {:?}", r.as_ref().map_err(ToString::to_string));
         assert!(r.is_err());
         assert!(!Status::is_value(&v));
     }
@@ -188,51 +188,51 @@ mod names {
     use super::*;
     #[derive(Debug, PartialEq, SurrealValueRepr)]
     #[repr(u8)]
-    pub enum Result {
+    pub(crate) enum Result {
         Ok = 0,
         Err = 1,
     }
     #[derive(Debug, PartialEq, SurrealValueRepr)]
     #[repr(u8)]
-    pub enum Value {
+    pub(crate) enum Value {
         Number = 0,
         None = 1,
     }
     #[derive(Debug, PartialEq, SurrealValueRepr)]
     #[repr(u8)]
-    pub enum Kind {
+    pub(crate) enum Kind {
         Int = 0,
         Literal = 1,
         Either = 2,
     }
     #[derive(Debug, PartialEq, SurrealValueRepr)]
     #[repr(u8)]
-    pub enum Error {
+    pub(crate) enum Error {
         A,
     }
     #[derive(Debug, PartialEq, SurrealValueRepr)]
     #[repr(u8)]
-    pub enum Vec {
+    pub(crate) enum Vec {
         A,
     }
     #[derive(Debug, PartialEq, SurrealValueRepr)]
     #[repr(u8)]
-    pub enum String {
+    pub(crate) enum String {
         A,
     }
     #[derive(Debug, PartialEq, SurrealValueRepr)]
     #[repr(u8)]
-    pub enum TryFrom {
+    pub(crate) enum TryFrom {
         A,
     }
     #[derive(Debug, PartialEq, SurrealValueRepr)]
     #[repr(u8)]
-    pub enum SurrealValue {
+    pub(crate) enum SurrealValue {
         A,
     }
     #[derive(Debug, PartialEq, SurrealValueRepr)]
     #[repr(u8)]
-    pub enum Ok {
+    pub(crate) enum Ok {
         Ok,
         Err,
         Some,
@@ -241,7 +241,7 @@ mod names {
     // variants named like the generated locals
     #[derive(Debug, PartialEq, SurrealValueRepr)]
     #[repr(u8)]
-    pub enum Locals {
+    pub(crate) enum Locals {
         value,
         other,
         d,
@@ -293,6 +293,6 @@ fn local_enum() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SurrealValueRepr)]
 #[repr(u8)]
 #[non_exhaustive]
-pub enum Full {
+pub(crate) enum Full {
     A = 1,
 }

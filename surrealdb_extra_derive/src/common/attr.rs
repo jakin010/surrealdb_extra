@@ -3,9 +3,7 @@ use syn::{
 };
 
 pub(crate) fn get_attr_value(
-    attrs: &[Attribute],
-    attr_ident: &str,
-    key_ident: &str,
+    attrs: &[Attribute], attr_ident: &str, key_ident: &str,
 ) -> Result<Option<LitStr>, Error> {
     for attr in attrs {
         if attr.path().is_ident(attr_ident) {

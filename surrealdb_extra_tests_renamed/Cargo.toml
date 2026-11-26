@@ -8,3 +8,6 @@ publish = false
 # to check the derives find the crate without any `crate = ...` attribute.
 [dependencies]
 extra = { package = "surrealdb_extra", path = "../surrealdb_extra", features = ["table", "repr"] }
+
+[lints]
+workspace = true

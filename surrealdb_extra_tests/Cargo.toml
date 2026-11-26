@@ -21,3 +21,6 @@ trybuild = "1"
 [[test]]
 name = "surrealdb_extra_tests"
 path = "tests/lib.rs"
+
+[lints]
+workspace = true

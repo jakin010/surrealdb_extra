@@ -41,7 +41,7 @@ pub fn table(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(SurrealValueRepr, attributes(surreal_repr))]
 pub fn surreal_value_repr(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    repr::expand(input)
+    repr::expand(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

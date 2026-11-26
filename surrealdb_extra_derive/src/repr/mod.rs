@@ -123,7 +123,7 @@ fn is_other(variant: &syn::Variant) -> Result<bool> {
     Ok(other)
 }
 
-pub(crate) fn expand(input: DeriveInput) -> Result<TokenStream2> {
+pub(crate) fn expand(input: &DeriveInput) -> Result<TokenStream2> {
     let Data::Enum(data) = &input.data else {
         return Err(Error::new(
             Span::call_site(),
@@ -143,8 +143,8 @@ pub(crate) fn expand(input: DeriveInput) -> Result<TokenStream2> {
         ));
     }
 
-    let container = parse_container(&input)?;
-    let repr = parse_repr(&input)?;
+    let container = parse_container(input)?;
+    let repr = parse_repr(input)?;
 
     let mut variants = Vec::new();
     let mut other: Option<Ident> = None;

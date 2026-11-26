@@ -12,3 +12,9 @@ Cargo.lock
 
 # Extra
 .env
+
+# Local, never committed: feature specs and tickets (__features/), scratch (__local/)
+__*
+
+# Claude Code feature worktrees
+**/.claude/worktrees/

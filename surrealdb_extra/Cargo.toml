@@ -25,3 +25,6 @@ repr = ["surrealdb_extra_derive/repr"]
 all-features = true
 # defines the configuration attribute `docsrs`
 rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true
