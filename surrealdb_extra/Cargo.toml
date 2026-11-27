@@ -13,12 +13,14 @@ categories = ["database", "database-implementations"]
 [dependencies]
 surrealdb_extra_derive = { version = "0.13.1", path = "../surrealdb_extra_derive" }
 surrealdb-types = { workspace = true }
+surrealdb = { workspace = true, optional = true, default-features = false }
 
 [features]
 default = ["table"]
 table = ["surrealdb_extra_derive/table"]
 repr = ["surrealdb_extra_derive/repr"]
 query = ["surrealdb_extra_derive/query"]
+surrealdb = ["query", "dep:surrealdb"]
 
 # docs.rs-specific configuration
 [package.metadata.docs.rs]

@@ -304,6 +304,19 @@ impl<D: DataState> Update<D> {
         Ok(writer.finish())
     }
 
+    /// Builds, then gives the SDK query for `db` with the SQL set and the
+    /// variables bound (see [`Query::db`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails with the [`QueryError`] that [`build`](Self::build) returns.
+    #[cfg(feature = "surrealdb")]
+    pub fn db<'c, C: surrealdb::Connection>(
+        self, db: &'c surrealdb::Surreal<C>,
+    ) -> Result<surrealdb::method::Query<'c, C>, QueryError> {
+        Ok(self.build()?.db(db))
+    }
+
     fn assign(mut self, assignment: Assignment) -> Update<Assign> {
         let assignments = match std::mem::replace(&mut self.data, Data::None) {
             Data::Set(mut assignments) => {

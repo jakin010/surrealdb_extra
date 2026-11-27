@@ -10,7 +10,7 @@ categories = ["database", "database-implementations"]
 autotests = false
 
 [dependencies]
-surrealdb_extra = { path = "../surrealdb_extra", features = ["table", "repr", "query"] }
+surrealdb_extra = { path = "../surrealdb_extra", features = ["table", "repr", "query", "surrealdb"] }
 surrealdb_extra_derive = { path = "../surrealdb_extra_derive" }
 surrealdb = { workspace = true, features = ["kv-mem"] }
 serde = { workspace = true, features = ["derive"] }

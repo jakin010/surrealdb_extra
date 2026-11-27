@@ -39,6 +39,17 @@ impl Query {
     pub fn into_parts(self) -> (String, Variables) {
         (self.sql, self.variables)
     }
+
+    /// The SDK query for `db`, with the SQL set and the variables bound:
+    /// `db.query(sql).bind(variables)`.
+    ///
+    /// Chain more `.query(..)` and `.bind(..)` calls before awaiting it.
+    #[cfg(feature = "surrealdb")]
+    pub fn db<'c, C: surrealdb::Connection>(
+        self, db: &'c surrealdb::Surreal<C>,
+    ) -> surrealdb::method::Query<'c, C> {
+        db.query(self.sql).bind(self.variables)
+    }
 }
 
 impl fmt::Display for Query {

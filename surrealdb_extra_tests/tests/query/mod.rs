@@ -1,5 +1,6 @@
 mod batch;
 mod create;
+mod db;
 mod delete;
 mod expr;
 mod r#if;

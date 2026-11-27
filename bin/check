@@ -38,6 +38,7 @@ run "no features" cargo clippy -p surrealdb_extra --no-default-features --quiet 
 run "only table" cargo clippy -p surrealdb_extra --no-default-features --features table --quiet -- -D warnings
 run "only repr"  cargo clippy -p surrealdb_extra --no-default-features --features repr --quiet -- -D warnings
 run "only query" cargo clippy -p surrealdb_extra --no-default-features --features query --quiet -- -D warnings
+run "only surrealdb" cargo clippy -p surrealdb_extra --no-default-features --features surrealdb --quiet -- -D warnings
 run "docs"   env RUSTDOCFLAGS="-D warnings" cargo doc -p surrealdb_extra -p surrealdb_extra_derive --all-features --no-deps --quiet
 # Each crate's README.md and crates-io.md link to these two; crates.io shows
 # crates-io.md, the doctests compile README.md.
