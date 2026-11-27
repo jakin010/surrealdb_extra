@@ -5,15 +5,12 @@ use surrealdb::engine::local::{Db, Mem};
 use surrealdb::types::{RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{Create, Expr, Field, Order, Query, Select, Selection};
 
-use crate::embedded_db::run;
-
-type TestError = Box<dyn std::error::Error + Send + Sync>;
+use crate::embedded_db::{TestError, fetch, fresh, run};
 
 /// One record `p:1` with fields of each kind, a full-text index on its
 /// `text`, and `person:1->likes:1->person:2`.
 async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
-    let db = Surreal::new::<Mem>(()).await?;
-    db.use_ns("t").use_db("t").await?;
+    let db = fresh().await?;
     db.query(
         "DEFINE ANALYZER simple TOKENIZERS blank FILTERS lowercase;
          DEFINE INDEX p_text ON p FIELDS text FULLTEXT ANALYZER simple BM25;
@@ -30,10 +27,6 @@ async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
 async fn execute(db: &Surreal<Db>, query: Query) -> Result<Value, surrealdb::Error> {
     let (sql, variables) = query.into_parts();
     db.query(sql).bind(variables).await?.check()?.take(0)
-}
-
-async fn fetch<T: SurrealValue>(db: &Surreal<Db>, query: Query) -> Result<T, TestError> {
-    Ok(T::from_value(execute(db, query).await?)?)
 }
 
 /// Runs `SELECT VALUE <expr> FROM p` on the seeded record, checks the text,

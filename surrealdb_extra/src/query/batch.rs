@@ -10,8 +10,9 @@ use crate::query::{Query, QueryError, Statement};
 /// each statement followed by `;`, joined by one space.
 ///
 /// The statements share one variable numbering, so their bound values never
-/// clash, and a variable that a [`Let`](crate::query::Let) sets is readable
-/// by the statements after it.
+/// clash, and a variable that a top-level [`Let`](crate::query::Let) sets is
+/// readable by the statements after it. A `Let` inside a block sets it only
+/// until the end of that block.
 ///
 /// Statement `n`, counting from 0, gives result `n` of the response. A
 /// `LET` takes a slot too: its result is `NONE`.

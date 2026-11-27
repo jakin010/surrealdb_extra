@@ -125,7 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn a_block_of_several_statements_in_the_else_branch() {
+    fn several_statements_in_the_else_branch_render_in_one_block_separated_by_semicolons() {
         let query = If::when(Expr::param("a"))
             .then(Expr::param("b"))
             .otherwise(

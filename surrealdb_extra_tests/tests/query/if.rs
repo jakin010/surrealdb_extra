@@ -1,19 +1,16 @@
 use surrealdb::Surreal;
-use surrealdb::engine::local::{Db, Mem};
+use surrealdb::engine::local::Db;
 use surrealdb::types::{RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
     Block, Create, Expr, If, IfCondition, IfElse, Query, QueryError, Select, Selection, Throw,
     Update,
 };
 
-use crate::embedded_db::run;
-
-type TestError = Box<dyn std::error::Error + Send + Sync>;
+use crate::embedded_db::{TestError, fetch, fresh, run, select_value};
 
 /// `account:one` with `empty = false`, and persons `a` (vip) and `b`.
 async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
-    let db = Surreal::new::<Mem>(()).await?;
-    db.use_ns("t").use_db("t").await?;
+    let db = fresh().await?;
     db.query(
         "DEFINE TABLE account; DEFINE TABLE person; DEFINE TABLE log;
          CREATE account:one SET empty = false;
@@ -40,17 +37,6 @@ async fn run_with_balance<T: SurrealValue>(
     Ok(T::from_value(value)?)
 }
 
-async fn fetch<T: SurrealValue>(db: &Surreal<Db>, query: Query) -> Result<T, TestError> {
-    let (sql, variables) = query.into_parts();
-    let value: Value = db.query(sql).bind(variables).await?.check()?.take(0)?;
-    Ok(T::from_value(value)?)
-}
-
-async fn select_value<T: SurrealValue>(db: &Surreal<Db>, sql: &str) -> Result<T, TestError> {
-    let value: Value = db.query(sql).await?.check()?.take(0)?;
-    Ok(T::from_value(value)?)
-}
-
 fn account() -> RecordId {
     RecordId::new("account", "one")
 }
@@ -67,7 +53,7 @@ fn assert_variables(query: &Query, expected: &[Value]) {
     }
 }
 
-fn section_6_example() -> IfElse {
+fn throw_or_mark_empty_or_ok() -> IfElse {
     If::when(Expr::param("balance").lt(0))
         .then(Throw::new("insufficient funds"))
         .else_if(
@@ -95,8 +81,8 @@ fn three_branches() -> IfElse {
 }
 
 #[test]
-fn the_section_6_example_renders_exactly_with_its_variables_in_order() {
-    let query = section_6_example().build().unwrap();
+fn a_throw_else_if_and_else_render_in_order_with_their_values_numbered_in_order() {
+    let query = throw_or_mark_empty_or_ok().build().unwrap();
     assert_eq!(
         query.sql(),
         "IF $balance < $qb_0 { THROW $qb_1 } ELSE IF $balance = $qb_2 \
@@ -117,10 +103,10 @@ fn the_section_6_example_renders_exactly_with_its_variables_in_order() {
 }
 
 #[test]
-fn the_section_6_example_takes_each_branch_on_the_database() {
+fn a_throw_else_if_and_else_each_run_on_the_database_for_their_balance() {
     run(async {
         let db = seeded().await?;
-        let query = || section_6_example().build();
+        let query = || throw_or_mark_empty_or_ok().build();
 
         let result: String = run_with_balance(&db, query()?, 5).await?;
         assert_eq!(result, "ok");

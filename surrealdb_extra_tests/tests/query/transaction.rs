@@ -1,20 +1,17 @@
 use std::collections::HashMap;
 
 use surrealdb::Surreal;
-use surrealdb::engine::local::{Db, Mem};
+use surrealdb::engine::local::Db;
 use surrealdb::types::{RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
     Create, Expr, If, Let, OpenTransaction, Query, Raw, Select, Throw, Transaction, Update,
 };
 
-use crate::embedded_db::run;
-
-type TestError = Box<dyn std::error::Error + Send + Sync>;
+use crate::embedded_db::{TestError, fresh, run, select_value};
 
 /// `account:tobie` with a balance of 500, and no person.
 async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
-    let db = Surreal::new::<Mem>(()).await?;
-    db.use_ns("t").use_db("t").await?;
+    let db = fresh().await?;
     db.query("DEFINE TABLE person; CREATE account:tobie SET balance = 500;")
         .await?
         .check()?;
@@ -37,12 +34,7 @@ async fn errors_of(
     Ok((count, errors))
 }
 
-async fn select_value<T: SurrealValue>(db: &Surreal<Db>, sql: &str) -> Result<T, TestError> {
-    let value: Value = db.query(sql).await?.check()?.take(0)?;
-    Ok(T::from_value(value)?)
-}
-
-/// The section 6 example: create a person and take 100 from the account.
+/// Creates a person and takes 100 from the account.
 fn transfer() -> OpenTransaction {
     Transaction::begin()
         .statement(Create::new(RecordId::new("person", "tobie")).set("name", "Tobie"))

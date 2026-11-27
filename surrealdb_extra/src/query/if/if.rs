@@ -136,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn the_section_6_example_renders_exactly() {
+    fn throw_else_if_block_and_else_render_in_order_with_their_values_numbered_in_order() {
         let account = RecordId::new("account", "one");
         let query = If::when(Expr::param("balance").lt(0))
             .then(Throw::new("insufficient funds"))

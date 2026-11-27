@@ -1,15 +1,9 @@
 use surrealdb::Surreal;
-use surrealdb::engine::local::{Db, Mem};
+use surrealdb::engine::local::Db;
 use surrealdb::types::{RecordId, SurrealValue, object};
 use surrealdb_extra::query::{Expr, Query, Select, Throw};
 
-use crate::embedded_db::run;
-
-async fn database() -> Result<Surreal<Db>, surrealdb::Error> {
-    let db = Surreal::new::<Mem>(()).await?;
-    db.use_ns("test").use_db("test").await?;
-    Ok(db)
-}
+use crate::embedded_db::{fresh, run};
 
 /// The error the database returns for the query, or `None` if it succeeds.
 async fn error_of(
@@ -36,7 +30,7 @@ fn throwing_a_string_renders_one_variable_and_the_database_returns_it() {
             query.variables().get("qb_0"),
             Some(&"insufficient funds".into_value())
         );
-        let error = error_of(&database().await?, query)
+        let error = error_of(&fresh().await?, query)
             .await?
             .ok_or("THROW succeeded")?;
         assert!(
@@ -53,7 +47,7 @@ fn throwing_a_parameter_renders_its_name_and_throws_its_value() {
         let query = Throw::new(Expr::param("error")).build()?;
         assert_eq!(query.sql(), "THROW $error");
         assert!(query.variables().is_empty());
-        let db = database().await?;
+        let db = fresh().await?;
         let (sql, _) = query.into_parts();
         let response = db.query(sql).bind(("error", "from a parameter")).await?;
         let error = response.check().err().ok_or("THROW succeeded")?.to_string();
@@ -70,7 +64,7 @@ fn throwing_an_object_returns_an_error_holding_its_fields() {
     run(async {
         let query = Throw::new(object! { code: 42_i64 }).build()?;
         assert_eq!(query.sql(), "THROW $qb_0");
-        let error = error_of(&database().await?, query)
+        let error = error_of(&fresh().await?, query)
             .await?
             .ok_or("THROW succeeded")?;
         assert!(error.starts_with("An error occurred:"), "{error}");
@@ -90,7 +84,7 @@ fn throwing_a_derived_struct_returns_an_error_holding_its_fields() {
         let query = Throw::new(failure.clone()).build()?;
         assert_eq!(query.sql(), "THROW $qb_0");
         assert_eq!(query.variables().get("qb_0"), Some(&failure.into_value()));
-        let error = error_of(&database().await?, query)
+        let error = error_of(&fresh().await?, query)
             .await?
             .ok_or("THROW succeeded")?;
         assert!(error.starts_with("An error occurred:"), "{error}");
@@ -104,7 +98,7 @@ fn throwing_a_derived_struct_returns_an_error_holding_its_fields() {
 #[test]
 fn throwing_a_subquery_throws_what_it_returns() {
     run(async {
-        let db = database().await?;
+        let db = fresh().await?;
         db.query("CREATE reason:1 SET text = 'from a subquery'")
             .await?
             .check()?;
@@ -125,8 +119,8 @@ fn throwing_a_subquery_throws_what_it_returns() {
 fn a_throw_built_from_a_clone_fails_the_same_way() {
     run(async {
         let throw = Throw::new("again");
-        let first = error_of(&database().await?, throw.clone().build()?).await?;
-        let second = error_of(&database().await?, throw.build()?).await?;
+        let first = error_of(&fresh().await?, throw.clone().build()?).await?;
+        let second = error_of(&fresh().await?, throw.build()?).await?;
         assert_eq!(first, second);
         assert!(first.is_some_and(|error| error.contains("again")));
         Ok(())

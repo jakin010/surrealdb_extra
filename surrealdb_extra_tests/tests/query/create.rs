@@ -1,19 +1,13 @@
 use std::time::Duration;
 
 use surrealdb::Surreal;
-use surrealdb::engine::local::{Db, Mem};
+use surrealdb::engine::local::Db;
 use surrealdb::types::{Object, RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
     Assign, Content, Create, Expr, NoData, Query, QueryError, Return, Selection,
 };
 
-use crate::embedded_db::run;
-
-async fn database() -> Result<Surreal<Db>, surrealdb::Error> {
-    let db = Surreal::new::<Mem>(()).await?;
-    db.use_ns("test").use_db("test").await?;
-    Ok(db)
-}
+use crate::embedded_db::{fresh, run};
 
 async fn execute(db: &Surreal<Db>, query: Query) -> Result<Value, surrealdb::Error> {
     let (sql, variables) = query.into_parts();
@@ -56,7 +50,7 @@ fn the_section_six_example_renders_exactly_and_creates_the_record() {
     assert_eq!(variables.get("qb_4"), Some(&1_i64.into_value()));
 
     run(async move {
-        let db = database().await?;
+        let db = fresh().await?;
         let created = execute(&db, query).await?;
         let Value::Object(record) = created else {
             return Err(format!("CREATE ONLY returned {created:?}, not one record").into());
@@ -85,7 +79,7 @@ fn content_with_a_derived_struct_creates_the_record_with_that_content() {
     assert_eq!(query.sql(), "CREATE $qb_0 CONTENT $qb_1");
 
     run(async move {
-        let db = database().await?;
+        let db = fresh().await?;
         execute(&db, query).await?;
         let stored: Option<Person> = db
             .query("SELECT name, age FROM ONLY person:jaime")
@@ -115,7 +109,7 @@ fn content_with_an_object_creates_the_record_with_that_content() {
     assert_eq!(query.sql(), "CREATE ONLY person CONTENT $qb_0");
 
     run(async move {
-        let db = database().await?;
+        let db = fresh().await?;
         let created = execute(&db, query).await?;
         let Value::Object(record) = created else {
             return Err(format!("CREATE ONLY returned {created:?}").into());
@@ -159,7 +153,7 @@ fn every_return_form_renders_and_runs() {
     }
 
     run(async move {
-        let db = database().await?;
+        let db = fresh().await?;
         let mut results = Vec::new();
         for query in queries {
             results.push(execute(&db, query).await?);
@@ -187,7 +181,7 @@ fn repeated_targets_append_and_each_target_gets_a_record() {
     assert_eq!(query.sql(), "CREATE a, b SET n = $qb_0");
 
     run(async move {
-        let db = database().await?;
+        let db = fresh().await?;
         let created = execute(&db, query).await?.into_array()?;
         assert_eq!(created.len(), 2);
         let tables: Vec<i64> = db
@@ -206,7 +200,7 @@ fn a_create_without_data_builds_and_runs() {
     assert!(query.variables().is_empty());
 
     run(async move {
-        let db = database().await?;
+        let db = fresh().await?;
         let created = execute(&db, query).await?.into_array()?;
         assert_eq!(created.len(), 1);
         Ok(())
@@ -246,7 +240,7 @@ fn set_to_none_renders_the_keyword_and_leaves_the_field_out() {
     );
 
     run(async move {
-        let db = database().await?;
+        let db = fresh().await?;
         let created = execute(&db, query).await?;
         let Value::Object(record) = created else {
             return Err(format!("CREATE ONLY returned {created:?}").into());
@@ -265,7 +259,7 @@ fn create_only_with_two_targets_builds_and_fails_at_run_time() {
     assert_eq!(query.sql(), "CREATE ONLY $qb_0, $qb_1");
 
     run(async move {
-        let db = database().await?;
+        let db = fresh().await?;
         let result = execute(&db, query).await;
         assert!(
             result.is_err(),
@@ -295,7 +289,7 @@ fn a_create_used_as_a_value_numbers_on_from_the_outer_query_and_runs() {
     assert_eq!(query.variables().len(), 4);
 
     run(async move {
-        let db = database().await?;
+        let db = fresh().await?;
         let created = execute(&db, query).await?;
         let Value::Object(record) = created else {
             return Err(format!("CREATE ONLY returned {created:?}").into());

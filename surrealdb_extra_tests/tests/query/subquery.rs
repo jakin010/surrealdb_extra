@@ -1,17 +1,16 @@
 use surrealdb::Surreal;
-use surrealdb::engine::local::{Db, Mem};
+use surrealdb::engine::local::Db;
 use surrealdb::types::{RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
     Create, Delete, Expr, Order, Query, QueryError, Return, Select, Selection, Update,
 };
 
-use crate::embedded_db::{TestResult, run};
+use crate::embedded_db::{TestResult, fetch, fresh, run};
 
 /// Persons `a`, `b`, `c` (ages 10, 20, 30; `test` 1, 2, 3) and `test`
 /// records holding 1 and 3.
 async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
-    let db = Surreal::new::<Mem>(()).await?;
-    db.use_ns("t").use_db("t").await?;
+    let db = fresh().await?;
     db.query(
         "DEFINE TABLE person; DEFINE TABLE test; DEFINE TABLE log;
          CREATE person:1 SET name = 'a', age = 10, test = 1;
@@ -24,14 +23,6 @@ async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
     .check()?;
     Ok(db)
 }
-
-async fn fetch<T: SurrealValue>(db: &Surreal<Db>, query: Query) -> Result<T, TestError> {
-    let (sql, variables) = query.into_parts();
-    let value: Value = db.query(sql).bind(variables).await?.check()?.take(0)?;
-    Ok(T::from_value(value)?)
-}
-
-type TestError = Box<dyn std::error::Error + Send + Sync>;
 
 fn person(id: i64) -> RecordId {
     RecordId::new("person", id)

@@ -1,17 +1,9 @@
 use surrealdb::Surreal;
-use surrealdb::engine::local::{Db, Mem};
+use surrealdb::engine::local::Db;
 use surrealdb::types::{RecordId, SurrealValue, Value};
-use surrealdb_extra::query::{Batch, Create, Expr, If, Let, Query, QueryError, Raw, Update};
+use surrealdb_extra::query::{Batch, Block, Create, Expr, If, Let, Query, QueryError, Raw, Update};
 
-use crate::embedded_db::run;
-
-type TestError = Box<dyn std::error::Error + Send + Sync>;
-
-async fn fresh() -> Result<Surreal<Db>, surrealdb::Error> {
-    let db = Surreal::new::<Mem>(()).await?;
-    db.use_ns("t").use_db("t").await?;
-    Ok(db)
-}
+use crate::embedded_db::{TestError, fresh, run};
 
 /// Sends the query with its variables and gives back every statement's
 /// result, in order.
@@ -25,7 +17,7 @@ async fn results(db: &Surreal<Db>, query: Query) -> Result<Vec<Value>, TestError
     Ok(values)
 }
 
-fn section_6_batch() -> Batch {
+fn let_user_then_set_account_owner() -> Batch {
     Batch::new()
         .statement(Let::new(
             "user",
@@ -38,8 +30,8 @@ fn section_6_batch() -> Batch {
 }
 
 #[test]
-fn the_section_6_batch_renders_exactly_with_its_variables_in_order() {
-    let query = section_6_batch().build().unwrap();
+fn a_let_then_an_update_render_with_one_numbering_in_statement_order() {
+    let query = let_user_then_set_account_owner().build().unwrap();
     assert_eq!(
         query.sql(),
         "LET $user = (CREATE $qb_0 SET name = $qb_1); UPDATE $qb_2 SET owner = $user.id;"
@@ -60,11 +52,11 @@ fn the_section_6_batch_renders_exactly_with_its_variables_in_order() {
 }
 
 #[test]
-fn the_section_6_batch_sets_the_owner_and_its_results_line_up_with_its_statements() {
+fn an_update_reads_the_variable_an_earlier_let_set_and_each_statement_gives_one_result() {
     run(async {
         let db = fresh().await?;
         db.query("CREATE account:tobie").await?.check()?;
-        let values = results(&db, section_6_batch().build()?).await?;
+        let values = results(&db, let_user_then_set_account_owner().build()?).await?;
         assert_eq!(values.len(), 2);
         assert_eq!(values[0], Value::None);
 
@@ -205,5 +197,44 @@ fn debug_of_a_batch_redacts_bound_values() {
     for debug in [format!("{batch:?}"), format!("{batch:#?}")] {
         assert!(debug.contains("<redacted>"), "{debug}");
         assert!(!debug.contains("hunter"), "{debug}");
+    }
+}
+
+#[test]
+fn a_let_inside_a_block_sets_its_variable_only_until_the_end_of_the_block() {
+    run(async {
+        let db = fresh().await?;
+        let query = Batch::new()
+            .statement(
+                If::when(true).then(
+                    Block::new()
+                        .statement(Let::new("x", 1_i64))
+                        .statement(Expr::param("x")),
+                ),
+            )
+            .statement(Expr::param("x"))
+            .build()?;
+        assert_eq!(query.sql(), "IF $qb_0 { LET $x = $qb_1; $x }; $x;");
+        let values = results(&db, query).await?;
+        assert_eq!(values, vec![1_i64.into_value(), Value::None]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_let_inside_a_block_rejects_a_raw_binding_of_its_name_in_another_statement() {
+    let block_let = || If::when(true).then(Block::new().statement(Let::new("x", 1_i64)));
+    let let_first = Batch::new()
+        .statement(block_let())
+        .statement(Raw::new("$x").bind("x", 2));
+    let raw_first = Batch::new()
+        .statement(Raw::new("$x").bind("x", 2))
+        .statement(block_let());
+    for batch in [let_first, raw_first] {
+        let error = batch.build().unwrap_err();
+        assert!(
+            matches!(&error, QueryError::LetShadowsBinding { name, .. } if name == "x"),
+            "{error:?}"
+        );
     }
 }

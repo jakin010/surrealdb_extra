@@ -1,17 +1,9 @@
 use surrealdb::Surreal;
-use surrealdb::engine::local::{Db, Mem};
+use surrealdb::engine::local::Db;
 use surrealdb::types::{Kind, RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{Create, Expr, Let, Query, QueryError, Raw, Select};
 
-use crate::embedded_db::run;
-
-type TestError = Box<dyn std::error::Error + Send + Sync>;
-
-async fn fresh() -> Result<Surreal<Db>, surrealdb::Error> {
-    let db = Surreal::new::<Mem>(()).await?;
-    db.use_ns("t").use_db("t").await?;
-    Ok(db)
-}
+use crate::embedded_db::{TestError, fresh, run};
 
 /// Runs the `LET` and then `RETURN $name` in the same query, where the
 /// variable lives, and gives back what it holds.

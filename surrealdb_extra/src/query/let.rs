@@ -11,9 +11,11 @@ const PROTECTED_NAMES: [&str; 4] = ["access", "auth", "token", "session"];
 /// A `LET` statement: renders `LET $name = value`, or
 /// `LET $name: kind = value` with a kind.
 ///
-/// The variable lives until the end of the query that sets it, so later
+/// A top-level `LET` sets the variable until the end of the query, so later
 /// statements of a batch or a transaction can read it with
-/// [`Expr::param`]. With a kind, SurrealDB checks the value against it and
+/// [`Expr::param`]. A `LET` inside a [`Block`](crate::query::Block) sets it
+/// only until the end of that block: after the `IF`, the variable is `NONE`.
+/// With a kind, SurrealDB checks the value against it and
 /// fails with "couldn't coerce value" when it doesn't fit.
 ///
 /// The name renders bare when it matches `[A-Za-z_][A-Za-z0-9_]*`, keyword
@@ -52,7 +54,8 @@ impl Let {
     /// [`QueryError::ReservedPrefix`] for a name starting with `qb_`, with
     /// [`QueryError::ProtectedVariable`] for `access`, `auth`, `token` or
     /// `session`, and with [`QueryError::LetShadowsBinding`] when a raw
-    /// fragment of the same query binds the name.
+    /// fragment of the same query binds the name, anywhere in the query,
+    /// also when the `LET` sits in a block that the fragment is outside.
     pub fn new(name: impl Into<String>, value: impl IntoExpr) -> Self {
         Self {
             name: name.into(),
