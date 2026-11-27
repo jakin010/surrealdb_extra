@@ -4,5 +4,6 @@ mod expr;
 mod r#let;
 mod select;
 mod subquery;
+mod throw;
 mod ui;
 mod update;
