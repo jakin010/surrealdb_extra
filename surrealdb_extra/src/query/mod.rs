@@ -12,6 +12,7 @@ mod expr;
 mod query;
 mod query_error;
 mod redacted;
+mod select;
 mod sql_writer;
 mod statement;
 
@@ -20,4 +21,5 @@ pub use data_state::{Assign, Content, DataState, Document, NoData, Unset};
 pub use expr::{Expr, Field, IntoExpr, Raw};
 pub use query::Query;
 pub use query_error::QueryError;
+pub use select::{Select, SelectFields};
 pub use statement::Statement;

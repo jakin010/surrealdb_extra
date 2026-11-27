@@ -47,10 +47,6 @@ enum Kind {
 impl Target {
     /// Writes the targets joined with `, `, or fails on an empty list,
     /// naming `clause`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the builders of T-10 to T-13 call it")
-    )]
     pub(crate) fn render_all(
         targets: &[Self], writer: &mut SqlWriter, clause: &'static str,
     ) -> Result<(), QueryError> {

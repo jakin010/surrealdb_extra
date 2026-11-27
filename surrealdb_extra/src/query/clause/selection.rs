@@ -67,13 +67,6 @@ impl Selection {
 
     /// Writes the items joined with `, `, or fails on an empty list,
     /// naming `clause`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "`Return` and the builders of T-10 to T-13 call it"
-        )
-    )]
     pub(crate) fn render_all(
         selections: &[Self], writer: &mut SqlWriter, clause: &'static str,
     ) -> Result<(), QueryError> {

@@ -85,13 +85,6 @@ enum Node {
     },
     Not(Box<Expr>),
     Raw(Raw),
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the builders' `IntoExpr` and `Target` conversions build it"
-        )
-    )]
     Subquery(Arc<dyn NestedStatement>),
 }
 
@@ -344,13 +337,6 @@ impl Expr {
 
     /// A nested statement, rendered in parentheses on the same writer, so
     /// its values number on from the outer query's.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the builders' `IntoExpr` and `Target` conversions call it"
-        )
-    )]
     pub(crate) fn from_statement(
         statement: impl Statement + fmt::Debug + Send + Sync + 'static,
     ) -> Self {

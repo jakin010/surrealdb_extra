@@ -16,10 +16,6 @@ pub(crate) struct SqlWriter {
 }
 
 impl SqlWriter {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the first `build` of a later ticket calls it")
-    )]
     pub(crate) fn new() -> Self {
         Self {
             sql: String::new(),
@@ -92,10 +88,6 @@ impl SqlWriter {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the first `build` of a later ticket calls it")
-    )]
     pub(crate) fn finish(self) -> Query {
         Query::new(self.sql, self.variables)
     }

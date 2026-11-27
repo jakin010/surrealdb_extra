@@ -82,10 +82,6 @@ impl Order {
     }
 
     /// Writes the item, without `ORDER BY`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the SELECT builder of T-10 calls it")
-    )]
     pub(crate) fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
         self.key.render(writer, "order by")?;
         if self.collate {

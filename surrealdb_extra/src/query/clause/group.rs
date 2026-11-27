@@ -47,10 +47,6 @@ impl Group {
     }
 
     /// Writes the whole clause, `GROUP ..`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the SELECT builder of T-10 calls it")
-    )]
     pub(crate) fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
         const CLAUSE: &str = "group by";
         match &self.kind {
