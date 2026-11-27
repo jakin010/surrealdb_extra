@@ -1,0 +1,726 @@
+use std::time::Duration;
+
+use surrealdb::Surreal;
+use surrealdb::engine::local::{Db, Mem};
+use surrealdb::types::{RecordId, SurrealValue, Value};
+use surrealdb_extra::query::{Create, Expr, Field, Order, Query, Select, Selection};
+
+use crate::embedded_db::run;
+
+type TestError = Box<dyn std::error::Error + Send + Sync>;
+
+/// One record `p:1` with fields of each kind, a full-text index on its
+/// `text`, and `person:1->likes:1->person:2`.
+async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
+    let db = Surreal::new::<Mem>(()).await?;
+    db.use_ns("t").use_db("t").await?;
+    db.query(
+        "DEFINE ANALYZER simple TOKENIZERS blank FILTERS lowercase;
+         DEFINE INDEX p_text ON p FIELDS text FULLTEXT ANALYZER simple BM25;
+         CREATE p:1 SET n = 5, tags = ['a', 'b'], text = 'hello world', obj = { x: 1 },
+             flag = true, nul = NULL;
+         CREATE person:1, person:2;
+         RELATE person:1->likes:1->person:2;",
+    )
+    .await?
+    .check()?;
+    Ok(db)
+}
+
+async fn execute(db: &Surreal<Db>, query: Query) -> Result<Value, surrealdb::Error> {
+    let (sql, variables) = query.into_parts();
+    db.query(sql).bind(variables).await?.check()?.take(0)
+}
+
+async fn fetch<T: SurrealValue>(db: &Surreal<Db>, query: Query) -> Result<T, TestError> {
+    Ok(T::from_value(execute(db, query).await?)?)
+}
+
+/// Runs `SELECT VALUE <expr> FROM p` on the seeded record, checks the text,
+/// and returns the one value.
+async fn value_of(db: &Surreal<Db>, expr: Expr, text: &str) -> Result<Value, TestError> {
+    let query = Select::value(expr).from("p").build()?;
+    assert_eq!(query.sql(), format!("SELECT VALUE {text} FROM p"));
+    let mut values: Vec<Value> = fetch(db, query).await?;
+    assert_eq!(values.len(), 1, "{text}");
+    Ok(values.remove(0))
+}
+
+fn int(value: i64) -> Value {
+    value.into_value()
+}
+
+fn text(value: &str) -> Value {
+    value.into_value()
+}
+
+fn person(id: i64) -> RecordId {
+    RecordId::new("person", id)
+}
+
+fn object_field(row: &Value, name: &str) -> Value {
+    match row {
+        Value::Object(object) => object.get(name).cloned().unwrap_or(Value::None),
+        other => panic!("expected an object, got {other:?}"),
+    }
+}
+
+// AC-4
+
+#[test]
+fn values_number_in_text_order_and_run() {
+    run(async {
+        let db = seeded().await?;
+        let query = Select::value(Expr::value(10) - Expr::value(4) - Expr::value(1))
+            .from("p")
+            .condition(
+                Expr::field("n")
+                    .gt(Expr::value(2))
+                    .and(Expr::field("flag").eq(true)),
+            )
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT VALUE $qb_0 - $qb_1 - $qb_2 FROM p WHERE n > $qb_3 AND flag = $qb_4"
+        );
+        let expected = [int(10), int(4), int(1), int(2), true.into_value()];
+        assert_eq!(query.variables().len(), expected.len());
+        for (number, value) in expected.iter().enumerate() {
+            assert_eq!(query.variables().get(&format!("qb_{number}")), Some(value));
+        }
+        let values: Vec<i64> = fetch(&db, query).await?;
+        assert_eq!(values, vec![5]);
+        Ok(())
+    });
+}
+
+#[test]
+fn inlined_values_are_text_and_read_back_the_same() {
+    run(async {
+        let db = seeded().await?;
+        let tricky = "it's a \"quoted\" \\ path\nnext line";
+        let cases: [(Value, &str); 7] = [
+            (int(18), "18"),
+            (1.5_f64.into_value(), "1.5f"),
+            (true.into_value(), "true"),
+            (text("plain"), "'plain'"),
+            (text("it's"), "\"it's\""),
+            (
+                text(tricky),
+                "\"it's a \\\"quoted\\\" \\\\ path\\nnext line\"",
+            ),
+            (vec![1_i64, 2].into_value(), "[1, 2]"),
+        ];
+        for (value, rendered) in cases {
+            let query = Select::value(Expr::inline(value.clone()))
+                .from("p")
+                .build()?;
+            assert!(query.variables().is_empty(), "{}", query.sql());
+            assert_eq!(query.sql(), format!("SELECT VALUE {rendered} FROM p"));
+            let values: Vec<Value> = fetch(&db, query).await?;
+            assert_eq!(values, vec![value], "{rendered}");
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn none_and_null_from_each_source_render_as_keywords_and_run() {
+    run(async {
+        let db = seeded().await?;
+        let cases: [(Expr, &str); 8] = [
+            (Expr::none(), "NONE"),
+            (Expr::null(), "NULL"),
+            (Expr::value(Value::None), "NONE"),
+            (Expr::value(Value::Null), "NULL"),
+            (Expr::value(None::<i64>), "NONE"),
+            (Expr::inline(Value::None), "NONE"),
+            (Expr::inline(Value::Null), "NULL"),
+            (Expr::inline(None::<String>), "NONE"),
+        ];
+        for (expr, keyword) in cases {
+            let value = value_of(&db, expr, keyword).await?;
+            let expected = if keyword == "NONE" {
+                Value::None
+            } else {
+                Value::Null
+            };
+            assert_eq!(value, expected, "{keyword}");
+        }
+
+        let query = Create::new("q")
+            .set("absent", None::<i64>)
+            .set("empty", Value::Null)
+            .build()?;
+        assert_eq!(query.sql(), "CREATE q SET absent = NONE, empty = NULL");
+        assert!(query.variables().is_empty());
+        execute(&db, query).await?;
+        let query = Select::value(Expr::field("id"))
+            .from("q")
+            .condition(
+                Expr::field("absent")
+                    .is_none()
+                    .and(Expr::field("empty").is_null()),
+            )
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT VALUE id FROM q WHERE absent IS NONE AND empty IS NULL"
+        );
+        let ids: Vec<RecordId> = fetch(&db, query).await?;
+        assert_eq!(ids.len(), 1);
+        let query = Select::value(Expr::field("id"))
+            .from("q")
+            .condition(Expr::field("empty").is_none())
+            .build()?;
+        let ids: Vec<RecordId> = fetch(&db, query).await?;
+        assert!(ids.is_empty(), "a NULL field doesn't match IS NONE");
+        Ok(())
+    });
+}
+
+#[test]
+fn limit_start_and_timeout_are_text_and_run() {
+    run(async {
+        let db = seeded().await?;
+        db.query("CREATE p:2 SET n = 6; CREATE p:3 SET n = 7;")
+            .await?
+            .check()?;
+        let query = Select::value(Expr::field("n"))
+            .from("p")
+            .order(Order::by("n"))
+            .limit(2)
+            .start(1)
+            .timeout(Duration::from_secs(1))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT VALUE n FROM p ORDER BY n LIMIT 2 START 1 TIMEOUT 1s"
+        );
+        assert!(query.variables().is_empty());
+        let values: Vec<i64> = fetch(&db, query).await?;
+        assert_eq!(values, vec![6, 7]);
+        Ok(())
+    });
+}
+
+// AC-5
+
+#[test]
+fn a_keyword_field_runs_in_backticks_and_fails_to_parse_bare() {
+    run(async {
+        let db = seeded().await?;
+        db.query("CREATE p:2 SET `value` = 'v'").await?.check()?;
+        let query = Select::fields([Selection::field("value")])
+            .from("p")
+            .condition(Expr::field("value").is_not_none())
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT `value` FROM p WHERE `value` IS NOT NONE"
+        );
+        let rows: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(object_field(&rows[0], "value"), text("v"));
+
+        let bare = db.query("SELECT value FROM p").await;
+        let failed = match bare {
+            Err(_) => true,
+            Ok(mut response) => response.take::<Value>(0).is_err(),
+        };
+        assert!(failed, "bare `value` should not parse");
+        Ok(())
+    });
+}
+
+#[test]
+fn special_names_render_in_backticks_and_find_the_same_field() {
+    run(async {
+        let db = seeded().await?;
+        let names: [(&str, &str); 9] = [
+            ("NaN", "`NaN`"),
+            ("Infinity", "`Infinity`"),
+            ("select", "`select`"),
+            ("a b", "`a b`"),
+            ("a-b", "`a-b`"),
+            ("a`b", "`a\\`b`"),
+            ("a\\b", "`a\\\\b`"),
+            ("ñame", "`ñame`"),
+            ("1st", "`1st`"),
+        ];
+        let mut create = Create::new("names").set(names[0].0, 0_i64);
+        for (number, (name, _)) in names.iter().enumerate().skip(1) {
+            create = create.set(*name, number as i64);
+        }
+        let query = create.build()?;
+        let assignments: Vec<String> = names
+            .iter()
+            .enumerate()
+            .map(|(number, (_, rendered))| format!("{rendered} = $qb_{number}"))
+            .collect();
+        assert_eq!(
+            query.sql(),
+            format!("CREATE names SET {}", assignments.join(", "))
+        );
+        execute(&db, query).await?;
+
+        for (number, (name, rendered)) in names.iter().enumerate() {
+            let query = Select::value(Expr::field(*name)).from("names").build()?;
+            assert_eq!(query.sql(), format!("SELECT VALUE {rendered} FROM names"));
+            let values: Vec<i64> = fetch(&db, query).await?;
+            assert_eq!(values, vec![number as i64], "{name}");
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn a_table_with_a_colon_is_a_table_not_a_record() {
+    run(async {
+        let db = seeded().await?;
+        let query = Create::new("person:tobie").set("n", 1_i64).build()?;
+        assert_eq!(query.sql(), "CREATE `person:tobie` SET n = $qb_0");
+        execute(&db, query).await?;
+        let query = Select::value(Expr::function("record::tb", [Expr::field("id")]))
+            .from("person:tobie")
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT VALUE record::tb(id) FROM `person:tobie`"
+        );
+        let tables: Vec<String> = fetch(&db, query).await?;
+        assert_eq!(tables, vec!["person:tobie"]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_bracket_name_is_one_field_and_a_dotted_part_is_one_part() {
+    run(async {
+        let db = seeded().await?;
+        let query = Create::new("odd")
+            .set("tags", vec![1_i64, 2])
+            .set(Field::new("tags[0]"), 9_i64)
+            .set(Field::from_parts(["a.b", "c"]), 3_i64)
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "CREATE odd SET tags = $qb_0, `tags[0]` = $qb_1, `a.b`.c = $qb_2"
+        );
+        execute(&db, query).await?;
+
+        let query = Select::fields([
+            Selection::field(Field::new("tags[0]")).alias("named"),
+            Selection::field(Field::new("tags").index(0)).alias("first"),
+            Selection::field(Field::from_parts(["a.b", "c"])).alias("dotted"),
+        ])
+        .from("odd")
+        .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT `tags[0]` AS named, tags[0] AS first, `a.b`.c AS dotted FROM odd"
+        );
+        let rows: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(object_field(&rows[0], "named"), int(9));
+        assert_eq!(object_field(&rows[0], "first"), int(1));
+        assert_eq!(object_field(&rows[0], "dotted"), int(3));
+        Ok(())
+    });
+}
+
+#[test]
+fn a_keyword_parameter_name_stays_bare_and_binds() {
+    run(async {
+        let db = seeded().await?;
+        let query = Select::value(Expr::param("limit") + Expr::param("value"))
+            .from("p")
+            .build()?;
+        assert_eq!(query.sql(), "SELECT VALUE $limit + $value FROM p");
+        let (sql, variables) = query.into_parts();
+        let values: Vec<i64> = db
+            .query(sql)
+            .bind(variables)
+            .bind(("limit", 3_i64))
+            .bind(("value", 4_i64))
+            .await?
+            .check()?
+            .take(0)?;
+        assert_eq!(values, vec![7]);
+        Ok(())
+    });
+}
+
+/// The keyword list of the writer, read from its source so the test follows
+/// any change to it.
+fn keywords() -> Vec<&'static str> {
+    let source = include_str!("../../../surrealdb_extra/src/query/sql_writer.rs");
+    let start = source
+        .find("const KEYWORDS: &[&str] = &[")
+        .expect("the writer's source has the keyword list");
+    let list = &source[start..];
+    let end = list.find("];").expect("the keyword list ends");
+    list[..end]
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+        .collect()
+}
+
+#[test]
+fn every_listed_keyword_runs_as_a_field_in_upper_and_lower_case() {
+    run(async {
+        let db = seeded().await?;
+        let keywords = keywords();
+        assert!(keywords.len() > 250, "found {} keywords", keywords.len());
+        let names: Vec<String> = keywords
+            .iter()
+            .flat_map(|keyword| [keyword.to_string(), keyword.to_lowercase()])
+            .collect();
+
+        let mut create = Create::new("kw").set(names[0].as_str(), 0_i64);
+        for (number, name) in names.iter().enumerate().skip(1) {
+            create = create.set(name.as_str(), number as i64);
+        }
+        let query = create.build()?;
+        for name in &names {
+            assert!(
+                query.sql().contains(&format!(" `{name}` = ")),
+                "{name} is not backticked"
+            );
+        }
+        execute(&db, query).await?;
+
+        let query = Select::fields(names.iter().map(|name| Selection::field(name.as_str())))
+            .from("kw")
+            .build()?;
+        let rows: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(rows.len(), 1);
+        for (number, name) in names.iter().enumerate() {
+            assert_eq!(object_field(&rows[0], name), int(number as i64), "{name}");
+        }
+        Ok(())
+    });
+}
+
+// AC-7
+
+#[test]
+fn each_constructor_renders_and_runs() {
+    run(async {
+        let db = seeded().await?;
+        let cases: Vec<(Expr, &str, Value)> = vec![
+            (Expr::field("n"), "n", int(5)),
+            (Expr::value(7), "$qb_0", int(7)),
+            (Expr::inline(7), "7", int(7)),
+            (Expr::param("this").part("n"), "$this.n", int(5)),
+            (Expr::none(), "NONE", Value::None),
+            (Expr::null(), "NULL", Value::Null),
+            (
+                Expr::function("string::len", [Expr::field("text")]),
+                "string::len(text)",
+                int(11),
+            ),
+            (
+                Expr::subquery(Select::value(Expr::field("n")).from("p")),
+                "(SELECT VALUE n FROM p)",
+                vec![5_i64].into_value(),
+            ),
+            (Expr::field("obj").part("x"), "obj.x", int(1)),
+        ];
+        for (expr, rendered, expected) in cases {
+            assert_eq!(value_of(&db, expr, rendered).await?, expected, "{rendered}");
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn each_operator_method_renders_and_runs() {
+    run(async {
+        let db = seeded().await?;
+        let n = || Expr::field("n");
+        let tags = || Expr::field("tags");
+        let cases: Vec<(Expr, &str, bool)> = vec![
+            (n().eq(Expr::inline(5)), "n = 5", true),
+            (n().ne(Expr::inline(5)), "n != 5", false),
+            (n().lt(Expr::inline(6)), "n < 6", true),
+            (n().lte(Expr::inline(5)), "n <= 5", true),
+            (n().gt(Expr::inline(5)), "n > 5", false),
+            (n().gte(Expr::inline(5)), "n >= 5", true),
+            (n().is_in(Expr::inline(vec![5_i64, 6])), "n IN [5, 6]", true),
+            (
+                n().not_in(Expr::inline(vec![5_i64, 6])),
+                "n NOT IN [5, 6]",
+                false,
+            ),
+            (
+                tags().all_inside(Expr::inline(vec!["a", "b", "c"])),
+                "tags ALLINSIDE ['a', 'b', 'c']",
+                true,
+            ),
+            (
+                tags().any_inside(Expr::inline(vec!["b", "z"])),
+                "tags ANYINSIDE ['b', 'z']",
+                true,
+            ),
+            (
+                tags().none_inside(Expr::inline(vec!["a", "z"])),
+                "tags NONEINSIDE ['a', 'z']",
+                false,
+            ),
+            (
+                tags().contains(Expr::inline("a")),
+                "tags CONTAINS 'a'",
+                true,
+            ),
+            (
+                tags().contains_not(Expr::inline("a")),
+                "tags CONTAINSNOT 'a'",
+                false,
+            ),
+            (
+                tags().contains_all(Expr::inline(vec!["a", "b"])),
+                "tags CONTAINSALL ['a', 'b']",
+                true,
+            ),
+            (
+                tags().contains_any(Expr::inline(vec!["z", "b"])),
+                "tags CONTAINSANY ['z', 'b']",
+                true,
+            ),
+            (
+                tags().contains_none(Expr::inline(vec!["z"])),
+                "tags CONTAINSNONE ['z']",
+                true,
+            ),
+            (
+                Expr::field("flag").and(n().gt(Expr::inline(9))),
+                "flag AND n > 9",
+                false,
+            ),
+            (
+                n().gt(Expr::inline(9)).or(Expr::field("flag")),
+                "n > 9 OR flag",
+                true,
+            ),
+            (Expr::field("missing").is_none(), "missing IS NONE", true),
+            (Expr::field("nul").is_null(), "nul IS NULL", true),
+            (Expr::field("nul").is_not_none(), "nul IS NOT NONE", true),
+            (n().is_not_null(), "n IS NOT NULL", true),
+        ];
+        for (expr, rendered, expected) in cases {
+            assert_eq!(
+                value_of(&db, expr, rendered).await?,
+                expected.into_value(),
+                "{rendered}"
+            );
+        }
+
+        for (query_text, expected) in [("hello", 1), ("absent", 0)] {
+            let query = Select::value(Expr::field("id"))
+                .from("p")
+                .condition(Expr::field("text").matches(query_text))
+                .build()?;
+            assert_eq!(query.sql(), "SELECT VALUE id FROM p WHERE text @@ $qb_0");
+            let ids: Vec<RecordId> = fetch(&db, query).await?;
+            assert_eq!(ids.len(), expected, "@@ {query_text}");
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn each_rust_operator_renders_and_runs() {
+    run(async {
+        let db = seeded().await?;
+        let n = || Expr::field("n");
+        let cases: Vec<(Expr, &str, Value)> = vec![
+            (n() + Expr::inline(1), "n + 1", int(6)),
+            (n() - Expr::inline(1), "n - 1", int(4)),
+            (n() * Expr::inline(2), "n * 2", int(10)),
+            (n() / Expr::inline(5), "n / 5", int(1)),
+            (!Expr::field("flag"), "!flag", false.into_value()),
+            (
+                !Expr::field("flag").and(n().gt(Expr::inline(1))),
+                "!(flag AND n > 1)",
+                false.into_value(),
+            ),
+        ];
+        for (expr, rendered, expected) in cases {
+            assert_eq!(value_of(&db, expr, rendered).await?, expected, "{rendered}");
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn each_path_part_renders_and_runs() {
+    run(async {
+        let db = seeded().await?;
+        let likes = RecordId::new("likes", 1).into_value();
+        let cases: Vec<(Expr, &str, Value)> = vec![
+            (
+                Expr::field("tags").all(),
+                "tags.*",
+                vec!["a", "b"].into_value(),
+            ),
+            (Expr::field("tags").index(1), "tags[1]", text("b")),
+            (
+                Expr::param("this").part("obj").part("x"),
+                "$this.obj.x",
+                int(1),
+            ),
+            (
+                Expr::value(person(1)).outgoing("likes"),
+                "$qb_0->likes",
+                vec![likes.clone()].into_value(),
+            ),
+            (
+                Expr::value(person(2)).incoming("likes"),
+                "$qb_0<-likes",
+                vec![likes.clone()].into_value(),
+            ),
+            (
+                Expr::value(person(1)).both("likes"),
+                "$qb_0<->likes",
+                vec![likes].into_value(),
+            ),
+            (
+                Expr::value(person(1)).outgoing("likes").outgoing("person"),
+                "$qb_0->likes->person",
+                vec![person(2)].into_value(),
+            ),
+        ];
+        for (expr, rendered, expected) in cases {
+            assert_eq!(value_of(&db, expr, rendered).await?, expected, "{rendered}");
+        }
+        Ok(())
+    });
+}
+
+// AC-8
+
+const Y: i64 = 3;
+const Z: i64 = 2;
+
+/// Eight records `r:0`..`r:7` with booleans `a`, `b`, `c` from the bits of
+/// `k`, and numbers `x = k`, `y = Y`, `z = Z`.
+async fn truth_table() -> Result<Surreal<Db>, surrealdb::Error> {
+    let db = Surreal::new::<Mem>(()).await?;
+    db.use_ns("t").use_db("t").await?;
+    db.query(
+        "FOR $k IN 0..8 {
+             CREATE type::record('r', $k) SET k = $k,
+                 a = $k % 2 = 1, b = math::floor($k / 2) % 2 = 1, c = math::floor($k / 4) % 2 = 1,
+                 x = $k, y = 3, z = 2;
+         };",
+    )
+    .await?
+    .check()?;
+    Ok(db)
+}
+
+async fn matching_rows(
+    db: &Surreal<Db>, condition: Expr, text: &str,
+) -> Result<Vec<i64>, TestError> {
+    let query = Select::value(Expr::field("k"))
+        .from("r")
+        .condition(condition)
+        .order(Order::by("k"))
+        .build()?;
+    assert_eq!(
+        query.sql(),
+        format!("SELECT VALUE k FROM r WHERE {text} ORDER BY k")
+    );
+    fetch(db, query).await
+}
+
+fn rows_where(test: impl Fn(bool, bool, bool, i64) -> bool) -> Vec<i64> {
+    (0..8_i64)
+        .filter(|&k| test(k % 2 == 1, (k / 2) % 2 == 1, (k / 4) % 2 == 1, k))
+        .collect()
+}
+
+#[test]
+fn mixed_precedence_renders_the_needed_parentheses_and_returns_the_rows_the_tree_means() {
+    run(async {
+        let db = truth_table().await?;
+        let a = || Expr::field("a");
+        let b = || Expr::field("b");
+        let c = || Expr::field("c");
+        let x = || Expr::field("x");
+        let y = || Expr::field("y");
+        let z = || Expr::field("z");
+        type Case = (Expr, &'static str, fn(bool, bool, bool, i64) -> bool);
+        let cases: Vec<Case> = vec![
+            (a().or(b()).and(c()), "(a OR b) AND c", |a, b, c, _| {
+                (a || b) && c
+            }),
+            (a().or(b().and(c())), "a OR b AND c", |a, b, c, _| {
+                a || (b && c)
+            }),
+            (!a().and(b()), "!(a AND b)", |a, b, _, _| !(a && b)),
+            ((!a()).and(b()), "!a AND b", |a, b, _, _| !a && b),
+            (
+                (x() + y()).gt(z() * Expr::inline(4)),
+                "x + y > z * 4",
+                |_, _, _, k| k + Y > Z * 4,
+            ),
+            (
+                (x() - (y() - z())).gte(Expr::inline(5)),
+                "x - (y - z) >= 5",
+                |_, _, _, k| k - (Y - Z) >= 5,
+            ),
+            (
+                (x() * (y() / z())).eq(Expr::inline(5)),
+                "x * (y / z) = 5",
+                |_, _, _, k| k * (Y / Z) == 5,
+            ),
+            (
+                (x() + (y() - z())).eq(Expr::inline(5)),
+                "x + (y - z) = 5",
+                |_, _, _, k| k + (Y - Z) == 5,
+            ),
+            (a().eq(b()).eq(c()), "(a = b) = c", |a, b, c, _| {
+                (a == b) == c
+            }),
+            (x().lt(y()).eq(c()), "(x < y) = c", |_, _, c, k| {
+                (k < Y) == c
+            }),
+        ];
+        for (condition, text, test) in cases {
+            assert_eq!(
+                matching_rows(&db, condition, text).await?,
+                rows_where(test),
+                "{text}"
+            );
+        }
+        Ok(())
+    });
+}
+
+/// `@@` needs a full-text index on a field as its left operand, so a
+/// comparison on the left can't return rows: the parenthesized text parses
+/// and fails only for the index, while the bare text doesn't parse.
+#[test]
+fn a_comparison_matched_with_at_at_renders_in_parentheses_and_parses() {
+    run(async {
+        let db = truth_table().await?;
+        let query = Select::value(Expr::field("k"))
+            .from("r")
+            .condition(Expr::field("x").lt(Expr::field("y")).matches("true"))
+            .build()?;
+        assert_eq!(query.sql(), "SELECT VALUE k FROM r WHERE (x < y) @@ $qb_0");
+        let error = execute(&db, query).await.unwrap_err().to_string();
+        assert!(error.contains("no suitable index"), "{error}");
+
+        let bare = db
+            .query("SELECT VALUE k FROM r WHERE x < y @@ 'true'")
+            .await
+            .and_then(surrealdb::IndexedResults::check);
+        let error = bare.map(|_| ()).unwrap_err().to_string();
+        assert!(!error.contains("no suitable index"), "{error}");
+        Ok(())
+    });
+}

@@ -335,6 +335,33 @@ impl Expr {
         self.binary(Operator::IsNot, Self::null())
     }
 
+    /// A [`Select`](crate::query::Select), [`Create`](crate::query::Create),
+    /// [`Update`](crate::query::Update) or [`Delete`](crate::query::Delete)
+    /// as an expression, for where a plain `Expr` is needed. Anywhere that
+    /// takes `impl IntoExpr` takes the builder itself.
+    ///
+    /// The builder renders in parentheses and shares the outer query's
+    /// variables: its values number on from the outer ones, in the order of
+    /// the text. Its build error is the outer query's build error. An `Expr`
+    /// or a [`Raw`] given here stays as it is.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::{Expr, Select};
+    ///
+    /// let names = Expr::subquery(Select::value(Expr::field("name")).from("person"));
+    /// let query = Select::value(Expr::function("count", [names]))
+    ///     .from_only(Expr::param("place"))
+    ///     .build()?;
+    /// assert_eq!(
+    ///     query.sql(),
+    ///     "SELECT VALUE count((SELECT VALUE name FROM person)) FROM ONLY $place"
+    /// );
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    pub fn subquery(builder: impl Statement + IntoExpr) -> Self {
+        builder.into_expr()
+    }
+
     /// A nested statement, rendered in parentheses on the same writer, so
     /// its values number on from the outer query's.
     pub(crate) fn from_statement(
@@ -1357,6 +1384,13 @@ mod tests {
             error.to_string(),
             "empty part in field path `a..b` in `statement`"
         );
+    }
+
+    #[test]
+    fn subquery_wraps_a_builder_and_leaves_an_expr_as_it_is() {
+        let select = crate::query::Select::value(Expr::field("a")).from("t");
+        assert_unbound(&Expr::subquery(select), "(SELECT VALUE a FROM t)");
+        assert_unbound(&Expr::subquery(Expr::field("a")), "a");
     }
 
     #[test]
