@@ -7,5 +7,6 @@ mod r#let;
 mod select;
 mod subquery;
 mod throw;
+mod transaction;
 mod ui;
 mod update;

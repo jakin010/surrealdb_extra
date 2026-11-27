@@ -21,6 +21,7 @@ mod select;
 mod sql_writer;
 mod statement;
 mod throw;
+mod transaction;
 mod update;
 
 pub use batch::Batch;
@@ -36,4 +37,5 @@ pub use query_error::QueryError;
 pub use select::{Select, SelectFields};
 pub use statement::Statement;
 pub use throw::Throw;
+pub use transaction::{OpenTransaction, Transaction};
 pub use update::Update;
