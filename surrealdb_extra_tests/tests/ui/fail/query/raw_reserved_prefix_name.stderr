@@ -1,0 +1,5 @@
+error: placeholder `{qb_x}` uses the reserved prefix `qb_`
+ --> tests/ui/fail/query/raw_reserved_prefix_name.rs:4:18
+  |
+4 |     let _ = raw!("age > {qb_x}");
+  |                  ^^^^^^^^^^^^^^

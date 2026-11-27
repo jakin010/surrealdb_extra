@@ -1,0 +1,5 @@
+error: argument `a` is given twice
+ --> tests/ui/fail/query/raw_repeated_argument.rs:4:38
+  |
+4 |     let _ = raw!("age > {a}", a = 1, a = 2);
+  |                                      ^

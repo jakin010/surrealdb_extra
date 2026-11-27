@@ -1,0 +1,5 @@
+error: name the placeholder: `{name}`
+ --> tests/ui/fail/query/raw_positional_placeholder.rs:4:18
+  |
+4 |     let _ = raw!("age > {}");
+  |                  ^^^^^^^^^^

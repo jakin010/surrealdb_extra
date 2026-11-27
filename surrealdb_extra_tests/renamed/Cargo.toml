@@ -5,9 +5,10 @@ edition.workspace = true
 publish = false
 
 # Depends on surrealdb_extra under another name, and not on surrealdb,
-# to check the derives find the crate without any `crate = ...` attribute.
+# to check the derives and `raw!` find the crate without any `crate = ...`
+# attribute.
 [dependencies]
-extra = { package = "surrealdb_extra", path = "../../surrealdb_extra", features = ["table", "repr"] }
+extra = { package = "surrealdb_extra", path = "../../surrealdb_extra", features = ["table", "repr", "query"] }
 
 [lints]
 workspace = true

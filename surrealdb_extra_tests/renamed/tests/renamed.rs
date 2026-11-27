@@ -1,3 +1,4 @@
+use extra::query::{Batch, raw};
 use extra::repr::SurrealValueRepr;
 use extra::table::Table;
 use extra::types::{Number, SurrealValue, Value};
@@ -39,4 +40,23 @@ fn upstream_derive_through_reexport() {
     let value = User { level: Level::High }.into_value();
     let back = User::from_value(value).unwrap();
     assert_eq!(back.level, Level::High);
+}
+
+#[test]
+fn raw_macro_with_renamed_dependency() {
+    let min_age = 18_i64;
+    let query = Batch::new()
+        .statement(raw!(
+            "SELECT * FROM user WHERE age >= {min_age} AND name = {name}",
+            name = "Ana"
+        ))
+        .build()
+        .unwrap();
+    assert_eq!(
+        query.sql(),
+        "SELECT * FROM user WHERE age >= $min_age AND name = $name;"
+    );
+    assert_eq!(query.variables().len(), 2);
+    assert_eq!(query.variables().get("min_age"), Some(&18_i64.into_value()));
+    assert_eq!(query.variables().get("name"), Some(&"Ana".into_value()));
 }

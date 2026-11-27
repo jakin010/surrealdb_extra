@@ -1,0 +1,5 @@
+error: unmatched `}` in the text; write `}}` for a literal brace
+ --> tests/ui/fail/query/raw_lone_close_brace.rs:4:18
+  |
+4 |     let _ = raw!("age: 1 }");
+  |                  ^^^^^^^^^^

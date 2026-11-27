@@ -1,0 +1,5 @@
+error: placeholder `{x:?}` has a format spec; a placeholder is a bound variable, write `{x}`
+ --> tests/ui/fail/query/raw_format_spec.rs:4:18
+  |
+4 |     let _ = raw!("age > {x:?}");
+  |                  ^^^^^^^^^^^^^

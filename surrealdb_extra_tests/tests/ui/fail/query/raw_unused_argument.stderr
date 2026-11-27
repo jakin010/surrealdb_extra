@@ -1,0 +1,5 @@
+error: argument `b` isn't used in the text
+ --> tests/ui/fail/query/raw_unused_argument.rs:4:38
+  |
+4 |     let _ = raw!("age > {a}", a = 1, b = 2);
+  |                                      ^
