@@ -3,6 +3,63 @@
 //! The builders render SurrealQL text together with the
 //! [`Variables`](crate::types::Variables) to bind with it. Building a query
 //! needs no SurrealDB SDK: send the text and the variables with any client.
+//! With the `surrealdb` feature, every builder and [`Query`] also has a `db`
+//! method that gives the SDK query with both set.
+//!
+//! - Statements: [`Select`], [`Create`], [`Update`], [`Delete`], [`Let`],
+//!   [`If`] and [`Throw`].
+//! - Several statements in one query: [`Batch`], and [`Transaction`] for
+//!   `BEGIN` ... `COMMIT` or `CANCEL`.
+//! - Expressions: [`Expr`] for fields, values, parameters, functions,
+//!   operators and subqueries; [`raw!`] and [`Raw`] for SurrealQL the
+//!   builders don't cover.
+//!
+//! Every builder's `build` returns a [`Query`], or the [`QueryError`] that
+//! names the first input that is wrong. The builders are `Clone`, `Send` and
+//! `Sync`, and building a clone gives the same query.
+//!
+//! ```
+//! use surrealdb_extra::query::{Create, Expr, Select};
+//! use surrealdb_extra::types::RecordId;
+//!
+//! let query = Select::all()
+//!     .from("person")
+//!     .condition(Expr::field("age").gte(18))
+//!     .build()?;
+//! assert_eq!(query.sql(), "SELECT * FROM person WHERE age >= $qb_0");
+//!
+//! let query = Create::new(RecordId::new("person", "tobie"))
+//!     .set("name", "Tobie")
+//!     .build()?;
+//! assert_eq!(query.sql(), "CREATE $qb_0 SET name = $qb_1");
+//! # Ok::<(), surrealdb_extra::query::QueryError>(())
+//! ```
+//!
+//! # Bound and inlined values
+//!
+//! A value is bound as the next generated variable, `$qb_0`, `$qb_1` and
+//! so on, never written into the text, so it can't change the query.
+//! [`Expr::inline`] writes a value into the text instead, which suits
+//! constants. `NONE` and `NULL` are always written as keywords.
+//!
+//! `Debug` of a [`Query`], an [`Expr`] or a builder prints each bound value
+//! as `<redacted>`, so they can be logged. An inlined value is part of the
+//! SQL text and does show: never inline a secret.
+//!
+//! # Good to know
+//!
+//! - **`NONE` and `NULL`:** `NONE` is no value (the field is absent),
+//!   `NULL` an explicit empty value. A field set to `NULL` doesn't match
+//!   `IS NONE`, and an absent field doesn't match `IS NULL`. `None::<T>`
+//!   renders `NONE`.
+//! - **`ONLY`:** `ONLY` with several targets, or with a target that gives
+//!   several rows, builds; SurrealDB fails at run time.
+//! - **Chaining built queries:** every query built on its own numbers its
+//!   values from `$qb_0`, so two built queries chained on one SDK call bind
+//!   one value over the other. Put the builders in one [`Batch`] instead.
+//! - **Results:** in a [`Batch`], statement `n` (counting from 0) is result
+//!   `n` of the response; in a [`Transaction`], `BEGIN` takes a result, so
+//!   it is result `n + 1`. A `LET` takes a result slot like any statement.
 
 #![warn(missing_docs)]
 

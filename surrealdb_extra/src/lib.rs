@@ -57,6 +57,12 @@ pub mod repr;
 pub mod query;
 
 // Compile and run the README examples as doctests.
-#[cfg(all(doctest, feature = "table", feature = "repr"))]
+#[cfg(all(
+    doctest,
+    feature = "table",
+    feature = "repr",
+    feature = "query",
+    feature = "surrealdb"
+))]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
