@@ -147,13 +147,7 @@ impl Field {
     pub(crate) fn render(
         &self, writer: &mut SqlWriter, clause: &'static str,
     ) -> Result<(), QueryError> {
-        if let Some(EmptyInput { kind, input }) = &self.empty {
-            return Err(QueryError::EmptyName {
-                kind,
-                input: input.clone(),
-                clause,
-            });
-        }
+        self.check_empty_input(clause)?;
         if self.steps.is_empty() {
             return Err(QueryError::EmptyName {
                 kind: "field path",
@@ -161,15 +155,47 @@ impl Field {
                 clause,
             });
         }
+        self.write_steps(writer, false);
+        Ok(())
+    }
+
+    /// Writes the steps as a path on an expression already written, so the
+    /// first part gets its dot: `$user` then `.id`. `clause` is as for
+    /// [`render`](Self::render).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the builders of later tickets render expressions")
+    )]
+    pub(crate) fn render_after_expression(
+        &self, writer: &mut SqlWriter, clause: &'static str,
+    ) -> Result<(), QueryError> {
+        self.check_empty_input(clause)?;
+        self.write_steps(writer, true);
+        Ok(())
+    }
+
+    fn check_empty_input(&self, clause: &'static str) -> Result<(), QueryError> {
+        match &self.empty {
+            Some(EmptyInput { kind, input }) => Err(QueryError::EmptyName {
+                kind,
+                input: input.clone(),
+                clause,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    fn write_steps(&self, writer: &mut SqlWriter, after_expression: bool) {
         for (position, step) in self.steps.iter().enumerate() {
+            let follows = after_expression || position > 0;
             match step {
                 Step::Part(name) => {
-                    if position > 0 {
+                    if follows {
                         writer.push_str(".");
                     }
                     writer.push_name(name);
                 }
-                Step::All => writer.push_str(if position > 0 { ".*" } else { "*" }),
+                Step::All => writer.push_str(if follows { ".*" } else { "*" }),
                 Step::Index(index) => writer.push_str(&format!("[{index}]")),
                 Step::Outgoing(table) => {
                     writer.push_str("->");
@@ -185,7 +211,6 @@ impl Field {
                 }
             }
         }
-        Ok(())
     }
 
     fn empty_path() -> Self {

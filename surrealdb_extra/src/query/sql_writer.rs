@@ -113,7 +113,7 @@ impl SqlWriter {
 }
 
 /// Whether `text` matches `[A-Za-z_][A-Za-z0-9_]*`.
-fn is_identifier(text: &str) -> bool {
+pub(crate) fn is_identifier(text: &str) -> bool {
     let mut bytes = text.bytes();
     bytes
         .next()

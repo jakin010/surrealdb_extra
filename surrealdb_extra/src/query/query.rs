@@ -72,7 +72,8 @@ impl fmt::Debug for RedactedVariables<'_> {
     }
 }
 
-struct Redacted;
+/// Debug-prints as `<redacted>`, in place of a bound value.
+pub(crate) struct Redacted;
 
 impl fmt::Debug for Redacted {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
