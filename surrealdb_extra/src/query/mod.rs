@@ -1,0 +1,7 @@
+//! A typed SurrealQL query builder.
+//!
+//! The builders render SurrealQL text together with the
+//! [`Variables`](crate::types::Variables) to bind with it. Building a query
+//! needs no SurrealDB SDK: send the text and the variables with any client.
+
+#![warn(missing_docs)]

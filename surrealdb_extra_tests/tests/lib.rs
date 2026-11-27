@@ -2,6 +2,8 @@
 // about its unwind table. It is harmless.
 #![allow(linker_messages)]
 
+mod embedded_db;
+mod query;
 pub(crate) mod repr;
 
 use serde::{Deserialize, Serialize};

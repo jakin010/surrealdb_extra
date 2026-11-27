@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.dependencies]
-surrealdb = { version = "4.0" }
+surrealdb = { version = "4.0", default-features = false }
 surrealdb-types = { version = "4.0" }
 serde = { version = "1.0.229" }
 

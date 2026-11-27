@@ -16,6 +16,7 @@ proc-macro = true
 [features]
 table = []
 repr = []
+query = []
 
 [dependencies]
 quote = "1.0.47"

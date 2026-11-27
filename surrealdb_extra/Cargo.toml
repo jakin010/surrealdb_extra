@@ -18,6 +18,7 @@ surrealdb-types = { workspace = true }
 default = ["table"]
 table = ["surrealdb_extra_derive/table"]
 repr = ["surrealdb_extra_derive/repr"]
+query = ["surrealdb_extra_derive/query"]
 
 # docs.rs-specific configuration
 [package.metadata.docs.rs]

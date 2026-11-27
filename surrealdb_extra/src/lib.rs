@@ -53,6 +53,9 @@ pub mod table;
 #[cfg(feature = "repr")]
 pub mod repr;
 
+#[cfg(feature = "query")]
+pub mod query;
+
 // Compile and run the README examples as doctests.
 #[cfg(all(doctest, feature = "table", feature = "repr"))]
 #[doc = include_str!("../README.md")]
