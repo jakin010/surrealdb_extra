@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::query::clause::Target;
+use crate::query::clause::{Explain, IndexHint, Target};
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::sealed::Sealed;
 use crate::query::{Expr, IntoExpr, IntoTargets, Query, QueryError, Return, Statement};
@@ -52,18 +52,6 @@ pub struct Delete {
     explain: Option<Explain>,
 }
 
-#[derive(Clone, Debug)]
-enum IndexHint {
-    NoIndex,
-    Names(Vec<String>),
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Explain {
-    Plain,
-    Full,
-}
-
 impl Delete {
     /// A `DELETE` of one target or a list of them: a table name, a record,
     /// a field path or parameter, or an expression such as an edge
@@ -101,9 +89,7 @@ impl Delete {
         I: IntoIterator,
         I::Item: Into<String>,
     {
-        self.index = Some(IndexHint::Names(
-            names.into_iter().map(Into::into).collect(),
-        ));
+        self.index = Some(IndexHint::names(names));
         self
     }
 
@@ -162,35 +148,6 @@ impl Delete {
     }
 }
 
-impl IndexHint {
-    fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
-        const CLAUSE: &str = "with index";
-        match self {
-            Self::NoIndex => writer.push_str(" WITH NOINDEX"),
-            Self::Names(names) => {
-                if names.is_empty() {
-                    return Err(QueryError::EmptyList { clause: CLAUSE });
-                }
-                writer.push_str(" WITH INDEX ");
-                for (position, name) in names.iter().enumerate() {
-                    if name.is_empty() {
-                        return Err(QueryError::EmptyName {
-                            kind: "index name",
-                            input: String::new(),
-                            clause: CLAUSE,
-                        });
-                    }
-                    if position > 0 {
-                        writer.push_str(", ");
-                    }
-                    writer.push_name(name);
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 impl Sealed for Delete {
     #[expect(
         private_interfaces,
@@ -203,6 +160,7 @@ impl Sealed for Delete {
         }
         Target::render_all(&self.targets, writer, "delete")?;
         if let Some(index) = &self.index {
+            writer.push_str(" ");
             index.render(writer)?;
         }
         if let Some(condition) = &self.condition {
@@ -217,10 +175,9 @@ impl Sealed for Delete {
             writer.push_str(" TIMEOUT ");
             writer.push_str(&timeout.to_sql());
         }
-        match self.explain {
-            Some(Explain::Plain) => writer.push_str(" EXPLAIN"),
-            Some(Explain::Full) => writer.push_str(" EXPLAIN FULL"),
-            None => {}
+        if let Some(explain) = self.explain {
+            writer.push_str(" ");
+            explain.render(writer);
         }
         Ok(())
     }

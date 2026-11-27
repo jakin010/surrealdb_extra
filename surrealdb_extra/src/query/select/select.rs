@@ -2,6 +2,7 @@ use std::fmt;
 
 use super::SelectFields;
 use super::select_fields::Projection;
+use crate::query::clause::{Explain, IndexHint};
 use crate::query::redacted::Redacted;
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::sealed::Sealed;
@@ -24,10 +25,10 @@ use crate::types::{Datetime, Duration, ToSql};
 /// [FOR UPDATE] [TEMPFILES] [EXPLAIN [FULL]]
 /// ```
 ///
-/// A list clause (`omit`, `split`, `order`, `fetch`, `with_index`) adds to
-/// the items of earlier calls. A single-value clause replaces an earlier
-/// call: `condition`, `group`, `limit`, `start`, `version`, `timeout`, the
-/// index hint (`with_index` after `with_noindex`, and the other way round),
+/// A list clause (`omit`, `split`, `order`, `fetch`) adds to the items of
+/// earlier calls. A single-value clause replaces an earlier call:
+/// `condition`, `group`, `limit`, `start`, `version`, `timeout`, the index
+/// hint (`with_index` and `with_noindex`, after either),
 /// the random order (`order` after `order_random`, and the other way round)
 /// and `explain`.
 ///
@@ -85,21 +86,9 @@ pub struct Select {
 }
 
 #[derive(Clone, Debug)]
-enum IndexHint {
-    NoIndex,
-    Index(Vec<String>),
-}
-
-#[derive(Clone, Debug)]
 enum OrderBy {
     Random,
     By(Vec<Order>),
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Explain {
-    Plain,
-    Full,
 }
 
 impl Select {
@@ -161,19 +150,15 @@ impl Select {
         self
     }
 
-    /// Uses only these indexes: `WITH INDEX a, b`. Adds to earlier calls,
-    /// and replaces [`with_noindex`](Self::with_noindex).
+    /// Uses only these indexes: `WITH INDEX a, b`. Replaces an earlier
+    /// `with_index` or [`with_noindex`](Self::with_noindex).
     #[must_use]
     pub fn with_index<I>(mut self, names: I) -> Self
     where
         I: IntoIterator,
         I::Item: Into<String>,
     {
-        let names = names.into_iter().map(Into::into);
-        match &mut self.index {
-            Some(IndexHint::Index(earlier)) => earlier.extend(names),
-            _ => self.index = Some(IndexHint::Index(names.collect())),
-        }
+        self.index = Some(IndexHint::names(names));
         self
     }
 
@@ -344,34 +329,6 @@ impl Select {
         Ok(())
     }
 
-    fn render_index_hint(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
-        const CLAUSE: &str = "with index";
-        match &self.index {
-            None => {}
-            Some(IndexHint::NoIndex) => writer.push_str(" WITH NOINDEX"),
-            Some(IndexHint::Index(names)) => {
-                if names.is_empty() {
-                    return Err(QueryError::EmptyList { clause: CLAUSE });
-                }
-                writer.push_str(" WITH INDEX ");
-                for (position, name) in names.iter().enumerate() {
-                    if name.is_empty() {
-                        return Err(QueryError::EmptyName {
-                            kind: "index name",
-                            input: String::new(),
-                            clause: CLAUSE,
-                        });
-                    }
-                    if position > 0 {
-                        writer.push_str(", ");
-                    }
-                    writer.push_name(name);
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn render_order(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
         match &self.order {
             None => {}
@@ -404,7 +361,10 @@ impl Sealed for Select {
         }
         writer.push_str(if self.only { " FROM ONLY " } else { " FROM " });
         Target::render_all(&self.targets, writer, "from")?;
-        self.render_index_hint(writer)?;
+        if let Some(index) = &self.index {
+            writer.push_str(" ");
+            index.render(writer)?;
+        }
         if let Some(condition) = &self.condition {
             writer.push_str(" WHERE ");
             condition.render(writer, "where")?;
@@ -442,10 +402,9 @@ impl Sealed for Select {
         if self.tempfiles {
             writer.push_str(" TEMPFILES");
         }
-        match self.explain {
-            None => {}
-            Some(Explain::Plain) => writer.push_str(" EXPLAIN"),
-            Some(Explain::Full) => writer.push_str(" EXPLAIN FULL"),
+        if let Some(explain) = self.explain {
+            writer.push_str(" ");
+            explain.render(writer);
         }
         Ok(())
     }
@@ -615,15 +574,13 @@ mod tests {
                 .from(["a", "b"])
                 .omit(["x"])
                 .omit(["y", "z"])
-                .with_index(["i"])
-                .with_index(["j"])
                 .split(["s"])
                 .split(["t"])
                 .order(Order::by("o"))
                 .order(Order::by("p").desc())
                 .fetch(["f"])
                 .fetch(["g"]),
-            "SELECT * OMIT x, y, z FROM a, b WITH INDEX i, j SPLIT s, t \
+            "SELECT * OMIT x, y, z FROM a, b SPLIT s, t \
              ORDER BY o, p DESC FETCH f, g",
         );
     }
@@ -709,6 +666,10 @@ mod tests {
         assert_unbound(
             Select::all().from("a").with_noindex().with_index(["i"]),
             "SELECT * FROM a WITH INDEX i",
+        );
+        assert_unbound(
+            Select::all().from("a").with_index(["i"]).with_index(["j"]),
+            "SELECT * FROM a WITH INDEX j",
         );
         assert_unbound(
             Select::all().from("a").explain_full().explain(),

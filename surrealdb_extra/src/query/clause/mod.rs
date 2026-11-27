@@ -1,12 +1,16 @@
 mod assignment;
+mod explain;
 mod group;
+mod index_hint;
 mod order;
 mod r#return;
 mod selection;
 mod target;
 
 pub use assignment::Assignment;
+pub(crate) use explain::Explain;
 pub use group::Group;
+pub(crate) use index_hint::IndexHint;
 pub use order::Order;
 pub use r#return::Return;
 pub use selection::Selection;

@@ -1,6 +1,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+use super::clause::{Explain, IndexHint};
 use super::sql_writer::SqlWriter;
 use super::statement::sealed::Sealed;
 use super::{
@@ -72,19 +73,13 @@ use crate::types::{Duration, SurrealValue, ToSql};
 pub struct Update<D> {
     only: bool,
     targets: Vec<Target>,
-    index: Option<Index>,
+    index: Option<IndexHint>,
     data: Data,
     condition: Option<Expr>,
     returning: Option<Return>,
     timeout: Option<Duration>,
     explain: Option<Explain>,
     state: PhantomData<fn() -> D>,
-}
-
-#[derive(Clone, Debug)]
-enum Index {
-    Names(Vec<String>),
-    None,
 }
 
 #[derive(Clone, Debug)]
@@ -101,12 +96,6 @@ enum DocumentKind {
     Merge,
     Patch,
     Replace,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Explain {
-    Plain,
-    Full,
 }
 
 impl Update<NoData> {
@@ -249,14 +238,14 @@ impl<D: DataState> Update<D> {
         I: IntoIterator,
         I::Item: Into<String>,
     {
-        self.index = Some(Index::Names(names.into_iter().map(Into::into).collect()));
+        self.index = Some(IndexHint::names(names));
         self
     }
 
     /// Uses no index: `WITH NOINDEX`. Replaces an earlier `with_index`.
     #[must_use]
     pub fn with_noindex(mut self) -> Self {
-        self.index = Some(Index::None);
+        self.index = Some(IndexHint::NoIndex);
         self
     }
 
@@ -353,34 +342,6 @@ impl<D: DataState> Update<D> {
         }
     }
 
-    fn render_index(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
-        const CLAUSE: &str = "with_index";
-        match &self.index {
-            None => {}
-            Some(Index::None) => writer.push_str(" WITH NOINDEX"),
-            Some(Index::Names(names)) => {
-                if names.is_empty() {
-                    return Err(QueryError::EmptyList { clause: CLAUSE });
-                }
-                writer.push_str(" WITH INDEX ");
-                for (position, name) in names.iter().enumerate() {
-                    if name.is_empty() {
-                        return Err(QueryError::EmptyName {
-                            kind: "index name",
-                            input: String::new(),
-                            clause: CLAUSE,
-                        });
-                    }
-                    if position > 0 {
-                        writer.push_str(", ");
-                    }
-                    writer.push_name(name);
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn render_data(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
         match &self.data {
             Data::None => {}
@@ -463,7 +424,10 @@ impl<D: DataState> Sealed for Update<D> {
     fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
         writer.push_str(if self.only { "UPDATE ONLY " } else { "UPDATE " });
         Target::render_all(&self.targets, writer, "update")?;
-        self.render_index(writer)?;
+        if let Some(index) = &self.index {
+            writer.push_str(" ");
+            index.render(writer)?;
+        }
         self.render_data(writer)?;
         if let Some(condition) = &self.condition {
             writer.push_str(" WHERE ");
@@ -477,10 +441,9 @@ impl<D: DataState> Sealed for Update<D> {
             writer.push_str(" TIMEOUT ");
             writer.push_str(&timeout.to_sql());
         }
-        match self.explain {
-            None => {}
-            Some(Explain::Plain) => writer.push_str(" EXPLAIN"),
-            Some(Explain::Full) => writer.push_str(" EXPLAIN FULL"),
+        if let Some(explain) = self.explain {
+            writer.push_str(" ");
+            explain.render(writer);
         }
         Ok(())
     }
@@ -734,6 +697,10 @@ mod tests {
             "UPDATE p WITH INDEX i"
         );
         assert_eq!(
+            sql(Update::new("p").with_index(["a"]).with_index(["b"])),
+            "UPDATE p WITH INDEX b"
+        );
+        assert_eq!(
             sql(Update::new("p").explain().explain_full()),
             "UPDATE p EXPLAIN FULL"
         );
@@ -767,7 +734,7 @@ mod tests {
         assert_eq!(
             error,
             QueryError::EmptyList {
-                clause: "with_index"
+                clause: "with index"
             }
         );
     }
@@ -775,7 +742,7 @@ mod tests {
     #[test]
     fn an_empty_index_name_fails_naming_the_clause() {
         let error = Update::new("p").with_index([""]).build().unwrap_err();
-        assert_eq!(error.to_string(), "empty index name in `with_index`");
+        assert_eq!(error.to_string(), "empty index name in `with index`");
     }
 
     #[test]

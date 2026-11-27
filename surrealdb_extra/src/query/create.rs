@@ -8,7 +8,7 @@ use crate::query::{
     Assign, Assignment, Content, DataState, Expr, Field, IntoExpr, IntoTargets, NoData, Query,
     QueryError, Return, Statement, Target,
 };
-use crate::types::{Duration, SurrealValue, ToSql, Value};
+use crate::types::{Duration, SurrealValue, ToSql};
 
 /// A `CREATE` statement.
 ///
@@ -70,7 +70,7 @@ pub struct Create<D: DataState = NoData> {
 enum Data {
     None,
     Set(Vec<Assignment>),
-    Content(Value),
+    Content(Expr),
 }
 
 impl Create<NoData> {
@@ -116,11 +116,12 @@ impl Create<NoData> {
     }
 
     /// Sets the whole record with `CONTENT $qb_n`, binding the document as
-    /// one variable.
+    /// one variable. A document that turns into `NONE` or `NULL` is written
+    /// as the keyword.
     #[must_use]
     pub fn content(self, document: impl SurrealValue) -> Create<Content> {
         Create {
-            data: Data::Content(document.into_value()),
+            data: Data::Content(Expr::value(document)),
             ..self.into_state()
         }
     }
@@ -238,7 +239,7 @@ impl<D: DataState> Sealed for Create<D> {
             }
             Data::Content(document) => {
                 writer.push_str(" CONTENT ");
-                writer.push_value(document.clone());
+                document.render(writer, "content")?;
             }
         }
         if let Some(returning) = &self.returning {
@@ -293,7 +294,7 @@ impl<D: DataState> fmt::Debug for Create<D> {
 mod tests {
     use super::*;
     use crate::query::Selection;
-    use crate::types::{Object, RecordId, Table};
+    use crate::types::{Object, RecordId, Table, Value};
 
     fn sql(create: Create<impl DataState>) -> String {
         match create.build() {
@@ -347,6 +348,19 @@ mod tests {
             .expect("content builds");
         assert_eq!(query.sql(), "CREATE $qb_0 CONTENT $qb_1");
         assert_eq!(query.variables().get("qb_1"), Some(&document.into_value()));
+    }
+
+    #[test]
+    fn a_none_or_null_document_renders_the_keyword_and_binds_nothing() {
+        let null = Create::new("person").content(Value::Null).build().unwrap();
+        assert_eq!(null.sql(), "CREATE person CONTENT NULL");
+        assert!(null.variables().is_empty());
+        let none = Create::new("person")
+            .content(None::<Object>)
+            .build()
+            .unwrap();
+        assert_eq!(none.sql(), "CREATE person CONTENT NONE");
+        assert!(none.variables().is_empty());
     }
 
     #[test]
