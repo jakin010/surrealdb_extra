@@ -6,6 +6,7 @@
 
 #![warn(missing_docs)]
 
+mod batch;
 mod clause;
 mod create;
 mod data_state;
@@ -22,6 +23,7 @@ mod statement;
 mod throw;
 mod update;
 
+pub use batch::Batch;
 pub use clause::{Assignment, Group, IntoTargets, Order, Return, Selection, Target};
 pub use create::Create;
 pub use data_state::{Assign, Content, DataState, Document, NoData, Unset};
