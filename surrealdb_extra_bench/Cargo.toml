@@ -1,0 +1,18 @@
+[package]
+name = "surrealdb_extra_bench"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+surrealdb_extra = { path = "../surrealdb_extra", features = ["query", "table"] }
+
+[dev-dependencies]
+criterion = "0.8"
+
+[[bench]]
+name = "query_builder"
+harness = false
+
+[lints]
+workspace = true
