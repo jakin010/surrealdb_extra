@@ -9,6 +9,7 @@
 mod clause;
 mod create;
 mod data_state;
+mod delete;
 mod expr;
 mod query;
 mod query_error;
@@ -21,6 +22,7 @@ mod update;
 pub use clause::{Assignment, Group, IntoTargets, Order, Return, Selection, Target};
 pub use create::Create;
 pub use data_state::{Assign, Content, DataState, Document, NoData, Unset};
+pub use delete::Delete;
 pub use expr::{Expr, Field, IntoExpr, Raw};
 pub use query::Query;
 pub use query_error::QueryError;
