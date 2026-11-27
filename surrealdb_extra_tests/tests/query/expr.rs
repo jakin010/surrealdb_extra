@@ -724,3 +724,82 @@ fn a_comparison_matched_with_at_at_renders_in_parentheses_and_parses() {
         Ok(())
     });
 }
+
+/// Runs `SELECT VALUE <expr> FROM p` on the seeded record and returns the
+/// rendered text with the one value, or the database's error.
+async fn evaluate(db: &Surreal<Db>, expr: Expr) -> Result<(String, Value), TestError> {
+    let query = Select::value(expr).from("p").build()?;
+    let sql = query.sql().to_owned();
+    let mut values: Vec<Value> = fetch(db, query).await?;
+    assert_eq!(values.len(), 1, "{sql}");
+    Ok((sql, values.remove(0)))
+}
+
+/// Rust computes each expression, and the database must agree: integer
+/// division truncates, so grouping changes the result, and an overflow
+/// fails on both sides.
+#[test]
+fn integer_arithmetic_returns_what_rust_computes_for_the_same_grouping() {
+    run(async {
+        let db = seeded().await?;
+        let i = |n: i64| Expr::inline(n);
+        let cases: Vec<(Expr, &str, Option<i64>)> = vec![
+            (i(3) * i(7) / i(2), "3 * 7 / 2", Some(3 * 7 / 2)),
+            (i(3) * (i(7) / i(2)), "3 * (7 / 2)", Some(3 * (7 / 2))),
+            (i(7) / i(2) * i(3), "7 / 2 * 3", Some(7 / 2 * 3)),
+            (i(7) / (i(2) * i(3)), "7 / (2 * 3)", Some(7 / (2 * 3))),
+            (i(10) - i(4) - i(3), "10 - 4 - 3", Some(10 - 4 - 3)),
+            (i(10) - (i(4) - i(3)), "10 - (4 - 3)", Some(10 - (4 - 3))),
+            (i(10) + (i(4) - i(3)), "10 + (4 - 3)", Some(10 + (4 - 3))),
+            ((i(2) + i(3)) * i(4), "(2 + 3) * 4", Some((2 + 3) * 4)),
+            (i(2) + i(3) * i(4), "2 + 3 * 4", Some(2 + 3 * 4)),
+            (i(-7) / i(2), "-7 / 2", Some(-7 / 2)),
+            (i(3) * (i(-7) / i(2)), "3 * (-7 / 2)", Some(3 * (-7 / 2))),
+            (
+                i(i64::MAX) + i(1) - i(1),
+                "9223372036854775807 + 1 - 1",
+                i64::MAX.checked_add(1).and_then(|n| n.checked_sub(1)),
+            ),
+            (
+                i(i64::MAX) + (i(1) - i(1)),
+                "9223372036854775807 + (1 - 1)",
+                i64::MAX.checked_add(1 - 1),
+            ),
+        ];
+        for (expr, rendered, rust) in cases {
+            let result = evaluate(&db, expr).await;
+            match rust {
+                Some(expected) => {
+                    let (sql, value) = result?;
+                    assert_eq!(sql, format!("SELECT VALUE {rendered} FROM p"));
+                    assert_eq!(value, int(expected), "{rendered}");
+                }
+                None => assert!(result.is_err(), "{rendered} should overflow"),
+            }
+        }
+        Ok(())
+    });
+}
+
+/// Floats round at each step, so `0.1 + 0.2 - 0.3` and `0.1 + (0.2 - 0.3)`
+/// differ in Rust; the database must return the same two values.
+#[test]
+fn float_arithmetic_returns_what_rust_computes_for_the_same_grouping() {
+    run(async {
+        let db = seeded().await?;
+        let f = |n: f64| Expr::inline(n);
+        let cases: Vec<(Expr, f64)> = vec![
+            (f(3.0) * f(7.0) / f(2.0), 3.0 * 7.0 / 2.0),
+            (f(3.0) * (f(7.0) / f(2.0)), 3.0 * (7.0 / 2.0)),
+            (f(0.1) + f(0.2) - f(0.3), 0.1 + 0.2 - 0.3),
+            (f(0.1) + (f(0.2) - f(0.3)), 0.1 + (0.2 - 0.3)),
+            (f(1.0) - f(0.9) - f(0.1), 1.0 - 0.9 - 0.1),
+            (f(1.0) - (f(0.9) - f(0.1)), 1.0 - (0.9 - 0.1)),
+        ];
+        for (expr, expected) in cases {
+            let (sql, value) = evaluate(&db, expr).await?;
+            assert_eq!(value, expected.into_value(), "{sql}");
+        }
+        Ok(())
+    });
+}
