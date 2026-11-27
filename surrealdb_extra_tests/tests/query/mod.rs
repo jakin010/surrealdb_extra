@@ -1,6 +1,7 @@
 mod create;
 mod delete;
 mod expr;
+mod r#if;
 mod r#let;
 mod select;
 mod subquery;

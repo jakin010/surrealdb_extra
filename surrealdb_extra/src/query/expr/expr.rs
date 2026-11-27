@@ -90,7 +90,7 @@ enum Node {
 
 /// A statement that can sit inside an expression. Shared, not copied, on
 /// `clone`: a nested statement is never changed after it is built.
-trait NestedStatement: Statement + fmt::Debug + Send + Sync {}
+pub(crate) trait NestedStatement: Statement + fmt::Debug + Send + Sync {}
 
 impl<T: Statement + fmt::Debug + Send + Sync> NestedStatement for T {}
 

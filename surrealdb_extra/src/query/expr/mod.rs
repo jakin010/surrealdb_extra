@@ -6,6 +6,7 @@ mod operator;
 mod raw;
 
 pub use expr::Expr;
+pub(crate) use expr::NestedStatement;
 pub use field::Field;
 pub use into_expr::IntoExpr;
 pub use raw::Raw;
