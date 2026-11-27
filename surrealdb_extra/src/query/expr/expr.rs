@@ -1,5 +1,6 @@
 use std::fmt;
 use std::ops::{Add, Div, Mul, Not, Sub};
+use std::sync::Arc;
 
 use super::operator::Operator;
 use super::{Field, IntoExpr, Raw};
@@ -84,7 +85,21 @@ enum Node {
     },
     Not(Box<Expr>),
     Raw(Raw),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the builders' `IntoExpr` and `Target` conversions build it"
+        )
+    )]
+    Subquery(Arc<dyn NestedStatement>),
 }
+
+/// A statement that can sit inside an expression. Shared, not copied, on
+/// `clone`: a nested statement is never changed after it is built.
+trait NestedStatement: Statement + fmt::Debug + Send + Sync {}
+
+impl<T: Statement + fmt::Debug + Send + Sync> NestedStatement for T {}
 
 impl Expr {
     /// A field path, rendered as [`Field`] renders it: `orders.total`.
@@ -327,6 +342,21 @@ impl Expr {
         self.binary(Operator::IsNot, Self::null())
     }
 
+    /// A nested statement, rendered in parentheses on the same writer, so
+    /// its values number on from the outer query's.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the builders' `IntoExpr` and `Target` conversions call it"
+        )
+    )]
+    pub(crate) fn from_statement(
+        statement: impl Statement + fmt::Debug + Send + Sync + 'static,
+    ) -> Self {
+        Self::from_node(Node::Subquery(Arc::new(statement)))
+    }
+
     /// Writes the expression, or fails on an empty field name or an invalid
     /// function name. `clause` names where the expression was given, such
     /// as `where`.
@@ -386,6 +416,11 @@ impl Expr {
                 operand.render_grouped(writer, clause, operand.is_operation())?;
             }
             Node::Raw(raw) => raw.render(writer)?,
+            Node::Subquery(statement) => {
+                writer.push_str("(");
+                Sealed::render(&**statement, writer)?;
+                writer.push_str(")");
+            }
         }
         Ok(())
     }
@@ -568,6 +603,9 @@ impl fmt::Debug for Node {
                 .finish(),
             Self::Not(operand) => formatter.debug_tuple("Not").field(operand).finish(),
             Self::Raw(raw) => raw.fmt(formatter),
+            Self::Subquery(statement) => {
+                formatter.debug_tuple("Subquery").field(statement).finish()
+            }
         }
     }
 }
@@ -1283,5 +1321,64 @@ mod tests {
         let mut writer = SqlWriter::new();
         let error = Sealed::render(&Expr::field(""), &mut writer).unwrap_err();
         assert_eq!(error.to_string(), "empty field path in `statement`");
+    }
+
+    #[test]
+    fn a_nested_statement_renders_in_parentheses_and_numbers_on() {
+        let nested = Expr::from_statement(Expr::value(2_i64) + 3_i64);
+        let query = built(&Expr::value(1_i64).eq(nested)).unwrap();
+        assert_eq!(query.sql(), "$qb_0 = ($qb_1 + $qb_2)");
+        assert_eq!(
+            query.variables(),
+            &variables(vec![
+                ("qb_0", 1_i64.into_value()),
+                ("qb_1", 2_i64.into_value()),
+                ("qb_2", 3_i64.into_value()),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_nested_statement_adds_no_second_pair_of_parentheses() {
+        let nested = || Expr::from_statement(Expr::field("a").or(Expr::field("b")));
+        assert_unbound(&nested(), "(a OR b)");
+        assert_unbound(&nested().and(Expr::field("c")), "(a OR b) AND c");
+        assert_unbound(&Expr::field("c").and(nested()), "c AND (a OR b)");
+        assert_unbound(&!nested(), "!(a OR b)");
+        assert_unbound(&nested().part("x"), "(a OR b).x");
+        assert_unbound(&Expr::function("f", [nested()]), "f((a OR b))");
+    }
+
+    #[test]
+    fn a_nested_raw_statement_keeps_its_bindings() {
+        let nested = Expr::from_statement(Raw::new("$x + 1").bind("x", 5_i64));
+        let query = built(&Expr::value(1_i64).lt(nested)).unwrap();
+        assert_eq!(query.sql(), "$qb_0 < ($x + 1)");
+        assert_eq!(
+            query.variables(),
+            &variables(vec![
+                ("qb_0", 1_i64.into_value()),
+                ("x", 5_i64.into_value())
+            ])
+        );
+    }
+
+    #[test]
+    fn a_nested_statement_error_is_the_outer_error() {
+        let nested = Expr::from_statement(Expr::field("a..b"));
+        let error = built(&Expr::field("x").eq(nested)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "empty part in field path `a..b` in `statement`"
+        );
+    }
+
+    #[test]
+    fn a_nested_statement_debug_hides_its_values() {
+        let nested = Expr::from_statement(Expr::value("secret".to_string()));
+        let printed = format!("{:?}", nested.clone());
+        assert!(printed.contains("Subquery"), "{printed}");
+        assert!(printed.contains("<redacted>"), "{printed}");
+        assert!(!printed.contains("secret"), "{printed}");
     }
 }
