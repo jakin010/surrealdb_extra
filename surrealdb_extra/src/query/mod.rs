@@ -6,9 +6,11 @@
 
 #![warn(missing_docs)]
 
+mod expr;
 mod query;
 mod query_error;
 mod sql_writer;
 
+pub use expr::Field;
 pub use query::Query;
 pub use query_error::QueryError;
