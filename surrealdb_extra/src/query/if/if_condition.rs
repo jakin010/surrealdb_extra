@@ -26,6 +26,7 @@ impl IfCondition {
     }
 
     /// The branch taken when the condition holds: `IF condition { block }`.
+    #[must_use]
     pub fn then(self, block: impl Into<Block>) -> If {
         If::new(self.condition, block.into())
     }

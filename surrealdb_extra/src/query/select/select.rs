@@ -96,6 +96,7 @@ impl Select {
     ///
     /// Each item is a [`Selection`]; a `&str` is a field path. An empty list
     /// makes `build` fail with [`QueryError::EmptyList`].
+    #[must_use]
     pub fn fields<I>(selections: I) -> SelectFields
     where
         I: IntoIterator,
@@ -107,12 +108,14 @@ impl Select {
     }
 
     /// Selects every field: `SELECT *`.
+    #[must_use]
     pub fn all() -> SelectFields {
         SelectFields::new(Projection::Fields(vec![Selection::all()]))
     }
 
     /// Selects one expression and returns its values, not objects:
     /// `SELECT VALUE e`.
+    #[must_use]
     pub fn value(expr: impl IntoExpr) -> SelectFields {
         SelectFields::new(Projection::Value(expr.into_expr()))
     }
@@ -327,21 +330,6 @@ impl Select {
             .extend(fields.into_iter().map(Into::into));
     }
 
-    fn render_fields(
-        fields: &[Field], writer: &mut SqlWriter, clause: &'static str,
-    ) -> Result<(), QueryError> {
-        if fields.is_empty() {
-            return Err(QueryError::EmptyList { clause });
-        }
-        for (position, field) in fields.iter().enumerate() {
-            if position > 0 {
-                writer.push_str(", ");
-            }
-            field.render(writer, clause)?;
-        }
-        Ok(())
-    }
-
     fn render_order(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
         match &self.order {
             None => {}
@@ -370,7 +358,7 @@ impl Sealed for Select {
         self.projection.render(writer)?;
         if let Some(omit) = &self.omit {
             writer.push_str(" OMIT ");
-            Self::render_fields(omit, writer, "omit")?;
+            Field::render_all(omit, writer, "omit")?;
         }
         writer.push_str(if self.only { " FROM ONLY " } else { " FROM " });
         Target::render_all(&self.targets, writer, "from")?;
@@ -384,7 +372,7 @@ impl Sealed for Select {
         }
         if let Some(split) = &self.split {
             writer.push_str(" SPLIT ");
-            Self::render_fields(split, writer, "split")?;
+            Field::render_all(split, writer, "split")?;
         }
         if let Some(group) = &self.group {
             writer.push_str(" ");
@@ -399,7 +387,7 @@ impl Sealed for Select {
         }
         if let Some(fetch) = &self.fetch {
             writer.push_str(" FETCH ");
-            Self::render_fields(fetch, writer, "fetch")?;
+            Field::render_all(fetch, writer, "fetch")?;
         }
         if let Some(version) = self.version {
             writer.push_str(" VERSION ");

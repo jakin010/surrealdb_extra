@@ -1,0 +1,7 @@
+error[E0432]: unresolved import `surrealdb_extra::query::Assignment`
+ --> tests/ui/fail/query/assignment_is_private.rs:1:5
+  |
+1 | use surrealdb_extra::query::Assignment;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^----------
+  |                             |
+  |                             no `Assignment` in `query`

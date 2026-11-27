@@ -58,6 +58,7 @@ impl Delete {
     /// (`Expr::value(record).outgoing("likes")`).
     ///
     /// An empty list makes `build` fail with [`QueryError::EmptyList`].
+    #[must_use]
     pub fn new(targets: impl IntoTargets) -> Self {
         Self {
             only: false,

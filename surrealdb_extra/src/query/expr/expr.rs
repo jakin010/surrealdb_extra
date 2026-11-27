@@ -477,6 +477,20 @@ impl Expr {
                 && !(operator == parent && parent.chains_flat()))
     }
 
+    /// Whether the text starts `$name =`, which SurrealDB reads as a
+    /// parameter declaration without `LET` when it starts a statement.
+    fn starts_with_parameter_equals(&self) -> bool {
+        match &self.node {
+            Node::Binary { operator, left, .. } if !left.needs_parentheses(*operator, false) => {
+                match left.node {
+                    Node::Param(_) | Node::Value(_) => *operator == Operator::Eq,
+                    _ => left.starts_with_parameter_equals(),
+                }
+            }
+            _ => false,
+        }
+    }
+
     fn binary(self, operator: Operator, right: impl IntoExpr) -> Self {
         Self::from_node(Node::Binary {
             operator,
@@ -525,7 +539,7 @@ impl Sealed for Expr {
         reason = "only this crate implements or calls it; outside the crate the trait can't be named"
     )]
     fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
-        Self::render(self, writer, "statement")
+        self.render_grouped(writer, "statement", self.starts_with_parameter_equals())
     }
 }
 
@@ -1326,6 +1340,41 @@ mod tests {
         assert_eq!(
             query.variables(),
             &variables(vec![("qb_0", 18_i64.into_value())])
+        );
+    }
+
+    fn statement_sql(expr: &Expr) -> String {
+        let mut writer = SqlWriter::new();
+        Sealed::render(expr, &mut writer).unwrap();
+        writer.finish().sql().to_string()
+    }
+
+    #[test]
+    fn an_expr_statement_starting_with_a_parameter_and_equals_renders_in_parentheses() {
+        assert_eq!(statement_sql(&Expr::param("a").eq(1_i64)), "($a = $qb_0)");
+        assert_eq!(
+            statement_sql(&Expr::value(3_i64).eq(3_i64)),
+            "($qb_0 = $qb_1)"
+        );
+        assert_eq!(
+            statement_sql(&Expr::param("a").eq(1_i64).and(Expr::field("b"))),
+            "($a = $qb_0 AND b)"
+        );
+    }
+
+    #[test]
+    fn an_expr_statement_without_a_leading_parameter_and_equals_renders_bare() {
+        assert_eq!(statement_sql(&Expr::param("a").ne(1_i64)), "$a != $qb_0");
+        assert_eq!(statement_sql(&(Expr::param("a") + 1_i64)), "$a + $qb_0");
+        assert_eq!(
+            statement_sql(&Expr::param("a").part("age").eq(10_i64)),
+            "$a.age = $qb_0"
+        );
+        assert_eq!(statement_sql(&Expr::field("a").eq(1_i64)), "a = $qb_0");
+        assert_eq!(statement_sql(&Expr::inline(1_i64).eq(1_i64)), "1 = $qb_0");
+        assert_eq!(
+            statement_sql(&Expr::field("b").and(Expr::param("a").eq(1_i64))),
+            "b AND $a = $qb_0"
         );
     }
 

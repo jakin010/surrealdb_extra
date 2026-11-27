@@ -7,7 +7,7 @@ mod r#return;
 mod selection;
 mod target;
 
-pub use assignment::Assignment;
+pub(crate) use assignment::Assignment;
 pub(crate) use explain::Explain;
 pub use group::Group;
 pub(crate) use index_hint::IndexHint;

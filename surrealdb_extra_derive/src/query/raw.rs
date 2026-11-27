@@ -119,14 +119,18 @@ fn placeholder_name(placeholder: &str, span: Span) -> Result<String> {
             ),
         ));
     }
+    if placeholder == "_" {
+        return Err(Error::new(
+            span,
+            "placeholder `{_}` can't be `_`: a placeholder captures a variable of its name, and \
+             `_` names none; give it a name, such as `{value}`",
+        ));
+    }
     let mut characters = placeholder.chars();
     let starts_well = characters
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-    if !starts_well
-        || !characters.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        || placeholder == "_"
-    {
+    if !starts_well || !characters.all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err(Error::new(
             span,
             format!(
@@ -274,9 +278,15 @@ mod tests {
 
     #[test]
     fn names_that_are_not_identifiers_are_errors() {
-        for text in ["{1a}", "{a b}", "{ a }", "{a.b}", "{_}", "{é}", "{a-b}"] {
+        for text in ["{1a}", "{a b}", "{ a }", "{a.b}", "{é}", "{a-b}"] {
             assert!(error(text).contains("isn't an identifier"), "{text}");
         }
+    }
+
+    #[test]
+    fn an_underscore_name_is_an_error_saying_it_names_no_variable() {
+        assert!(error("{_}").contains("placeholder `{_}` can't be `_`"));
+        assert!(!error("{_}").contains("isn't an identifier"));
     }
 
     #[test]

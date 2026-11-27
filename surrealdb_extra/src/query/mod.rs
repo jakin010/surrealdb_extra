@@ -82,7 +82,7 @@ mod transaction;
 mod update;
 
 pub use batch::Batch;
-pub use clause::{Assignment, Group, IntoTargets, Order, Return, Selection, Target};
+pub use clause::{Group, IntoTargets, Order, Return, Selection, Target};
 pub use create::Create;
 pub use data_state::{Assign, Content, DataState, Document, NoData, Unset};
 pub use delete::Delete;
@@ -125,8 +125,9 @@ pub use update::Update;
 /// ```
 ///
 /// These are compile errors: a positional `{}`, a format spec such as
-/// `{x:?}`, a name that isn't an identifier (`[A-Za-z_][A-Za-z0-9_]*`), a
-/// name starting with the reserved prefix `qb_`, a lone `{` or `}`, a named
+/// `{x:?}`, a name that isn't an identifier (`[A-Za-z_][A-Za-z0-9_]*`), the
+/// name `_`, which can't be a variable, a name starting with the reserved
+/// prefix `qb_`, a lone `{` or `}`, a named
 /// argument the text doesn't use, and the same argument given twice.
 ///
 /// The expansion names this crate as the calling crate's `Cargo.toml` does,

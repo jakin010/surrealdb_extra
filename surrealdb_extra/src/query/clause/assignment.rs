@@ -1,31 +1,11 @@
 use crate::query::sql_writer::SqlWriter;
 use crate::query::{Expr, Field, IntoExpr, QueryError};
 
-/// One item of a `SET` clause: a field, an operator and a value.
-///
-/// | Assignment | SurrealQL |
-/// |---|---|
-/// | `Assignment::set("name", "Tobie")` | `name = $qb_0` |
-/// | `Assignment::set_add("tags", "new")` | `tags += $qb_0` |
-/// | `Assignment::set_subtract("score", 1)` | `score -= $qb_0` |
-/// | `Assignment::set_add_unique("seen", "home")` | `seen +?= $qb_0` |
-/// | `Assignment::set("nickname", Expr::none())` | `nickname = NONE` |
-///
-/// The `set*` methods of `CREATE` and `UPDATE` make these. The value is
-/// any [`IntoExpr`]: a value is bound, and a value that turns into `NONE`
-/// renders `NONE`, which removes the field.
-///
-/// `Debug` prints each bound value as `<redacted>`.
-///
-/// ```
-/// use surrealdb_extra::query::{Assignment, Expr};
-///
-/// let name = Assignment::set("name", "Tobie");
-/// let older = Assignment::set("age", Expr::field("age") + 1);
-/// # let _ = (name, older);
-/// ```
+/// One item of a `SET` clause: a field, an operator and a value. The `set*`
+/// methods of `CREATE` and `UPDATE` make these. A value that turns into
+/// `NONE` renders `NONE`, which removes the field.
 #[derive(Clone, Debug)]
-pub struct Assignment {
+pub(crate) struct Assignment {
     field: Field,
     operator: Operator,
     value: Expr,
@@ -41,25 +21,38 @@ enum Operator {
 
 impl Assignment {
     /// Sets the field to the value: `field = value`.
-    pub fn set(field: impl Into<Field>, value: impl IntoExpr) -> Self {
+    pub(crate) fn set(field: impl Into<Field>, value: impl IntoExpr) -> Self {
         Self::new(field, Operator::Set, value)
     }
 
     /// Adds the value to the field, a number or an array: `field += value`.
-    pub fn set_add(field: impl Into<Field>, value: impl IntoExpr) -> Self {
+    pub(crate) fn set_add(field: impl Into<Field>, value: impl IntoExpr) -> Self {
         Self::new(field, Operator::Add, value)
     }
 
     /// Subtracts the value from the field, a number or an array:
     /// `field -= value`.
-    pub fn set_subtract(field: impl Into<Field>, value: impl IntoExpr) -> Self {
+    pub(crate) fn set_subtract(field: impl Into<Field>, value: impl IntoExpr) -> Self {
         Self::new(field, Operator::Subtract, value)
     }
 
     /// Adds the value to the array field unless it holds it already:
     /// `field +?= value`.
-    pub fn set_add_unique(field: impl Into<Field>, value: impl IntoExpr) -> Self {
+    pub(crate) fn set_add_unique(field: impl Into<Field>, value: impl IntoExpr) -> Self {
         Self::new(field, Operator::AddUnique, value)
+    }
+
+    /// Writes the items joined with `, `, without `SET`.
+    pub(crate) fn render_all(
+        assignments: &[Self], writer: &mut SqlWriter,
+    ) -> Result<(), QueryError> {
+        for (position, assignment) in assignments.iter().enumerate() {
+            if position > 0 {
+                writer.push_str(", ");
+            }
+            assignment.render(writer)?;
+        }
+        Ok(())
     }
 
     /// Writes the item, without `SET`.
@@ -117,6 +110,17 @@ mod tests {
             "seen +?= $qb_0",
             "home",
         );
+    }
+
+    #[test]
+    fn a_list_of_assignments_renders_joined_with_commas() {
+        let mut writer = SqlWriter::new();
+        Assignment::render_all(
+            &[Assignment::set("a", 1_i64), Assignment::set_add("b", 2_i64)],
+            &mut writer,
+        )
+        .unwrap();
+        assert_eq!(writer.finish().sql(), "a = $qb_0, b += $qb_1");
     }
 
     #[test]

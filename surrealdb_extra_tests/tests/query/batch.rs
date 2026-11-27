@@ -1,7 +1,9 @@
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb::types::{RecordId, SurrealValue, Value};
-use surrealdb_extra::query::{Batch, Block, Create, Expr, If, Let, Query, QueryError, Raw, Update};
+use surrealdb_extra::query::{
+    Batch, Block, Create, Expr, If, Let, Query, QueryError, Raw, Transaction, Update,
+};
 
 use crate::embedded_db::{TestError, fresh, run};
 
@@ -237,4 +239,37 @@ fn a_let_inside_a_block_rejects_a_raw_binding_of_its_name_in_another_statement()
             "{error:?}"
         );
     }
+}
+
+#[test]
+fn an_expr_statement_comparing_a_parameter_with_equals_runs_as_a_comparison() {
+    run(async {
+        let db = fresh().await?;
+        let batch = Batch::new()
+            .statement(Let::new("a", 1))
+            .statement(Expr::param("a").eq(1))
+            .statement(Expr::value(3).eq(3));
+        let query = batch.build()?;
+        assert_eq!(
+            query.sql(),
+            "LET $a = $qb_0; ($a = $qb_1); ($qb_2 = $qb_3);"
+        );
+        let values = results(&db, query).await?;
+        assert_eq!(values[1..], [Value::Bool(true), Value::Bool(true)]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_transaction_with_a_parameter_comparison_in_an_if_block_runs() {
+    run(async {
+        let db = fresh().await?;
+        let transaction = Transaction::begin()
+            .statement(Let::new("bal", 5))
+            .statement(If::when(Expr::inline(true)).then(Expr::param("bal").eq(5)))
+            .commit();
+        let values = results(&db, transaction.build()?).await?;
+        assert_eq!(values.get(2), Some(&Value::Bool(true)));
+        Ok(())
+    });
 }

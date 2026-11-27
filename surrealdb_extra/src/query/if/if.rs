@@ -54,6 +54,7 @@ pub struct If {
 impl If {
     /// The condition of a new `IF`. Give its branch with
     /// [`then`](IfCondition::then).
+    #[must_use]
     pub fn when(condition: impl IntoExpr) -> IfCondition {
         IfCondition::new(condition.into_expr())
     }
@@ -73,6 +74,7 @@ impl If {
     }
 
     /// Adds the final `ELSE { block }`. No branch can follow it.
+    #[must_use]
     pub fn otherwise(self, block: impl Into<Block>) -> IfElse {
         IfElse::new(self, block.into())
     }

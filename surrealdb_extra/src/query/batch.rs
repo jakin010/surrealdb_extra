@@ -70,9 +70,10 @@ impl Batch {
     /// The SurrealQL text and its variables, or the first input that is
     /// wrong.
     ///
-    /// Fails with [`QueryError::EmptyBatch`] for a batch with no statements,
-    /// and with [`QueryError::LetShadowsBinding`] when a `LET` sets a name
-    /// that a raw fragment of any statement binds, whichever comes first.
+    /// Fails with the first [`QueryError`]: [`QueryError::EmptyBatch`] for a
+    /// batch with no statements, the error a statement's own `build` gives,
+    /// or [`QueryError::LetShadowsBinding`] when a `LET` sets a name that a
+    /// raw fragment of any statement binds.
     pub fn build(self) -> Result<Query, QueryError> {
         if self.statements.is_empty() {
             return Err(QueryError::EmptyBatch);

@@ -1,0 +1,138 @@
+error: unused return value of `surrealdb_extra::query::Update::new` that must be used
+ --> tests/ui/fail/query/builder_result_dropped.rs:7:5
+  |
+7 |     Update::new("person");
+  |     ^^^^^^^^^^^^^^^^^^^^^
+  |
+note: the lint level is defined here
+ --> tests/ui/fail/query/builder_result_dropped.rs:1:9
+  |
+1 | #![deny(unused_must_use)]
+  |         ^^^^^^^^^^^^^^^
+help: use `let _ = ...` to ignore the resulting value
+  |
+7 |     let _ = Update::new("person");
+  |     +++++++
+
+error: unused return value of `surrealdb_extra::query::Update::set` that must be used
+ --> tests/ui/fail/query/builder_result_dropped.rs:8:5
+  |
+8 |     Update::new("person").set("name", "Tobie");
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+help: use `let _ = ...` to ignore the resulting value
+  |
+8 |     let _ = Update::new("person").set("name", "Tobie");
+  |     +++++++
+
+error: unused return value of `surrealdb_extra::query::Update::unset` that must be used
+ --> tests/ui/fail/query/builder_result_dropped.rs:9:5
+  |
+9 |     Update::new("person").unset(["age"]);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+help: use `let _ = ...` to ignore the resulting value
+  |
+9 |     let _ = Update::new("person").unset(["age"]);
+  |     +++++++
+
+error: unused return value of `surrealdb_extra::query::Update::merge` that must be used
+  --> tests/ui/fail/query/builder_result_dropped.rs:10:5
+   |
+10 |     Update::new("person").merge(Value::None);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: use `let _ = ...` to ignore the resulting value
+   |
+10 |     let _ = Update::new("person").merge(Value::None);
+   |     +++++++
+
+error: unused return value of `surrealdb_extra::query::Delete::new` that must be used
+  --> tests/ui/fail/query/builder_result_dropped.rs:11:5
+   |
+11 |     Delete::new("person");
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: use `let _ = ...` to ignore the resulting value
+   |
+11 |     let _ = Delete::new("person");
+   |     +++++++
+
+error: unused return value of `Let::new` that must be used
+  --> tests/ui/fail/query/builder_result_dropped.rs:12:5
+   |
+12 |     Let::new("a", 1);
+   |     ^^^^^^^^^^^^^^^^
+   |
+help: use `let _ = ...` to ignore the resulting value
+   |
+12 |     let _ = Let::new("a", 1);
+   |     +++++++
+
+error: unused return value of `Throw::new` that must be used
+  --> tests/ui/fail/query/builder_result_dropped.rs:13:5
+   |
+13 |     Throw::new("failed");
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+help: use `let _ = ...` to ignore the resulting value
+   |
+13 |     let _ = Throw::new("failed");
+   |     +++++++
+
+error: unused return value of `surrealdb_extra::query::Select::all` that must be used
+  --> tests/ui/fail/query/builder_result_dropped.rs:14:5
+   |
+14 |     Select::all();
+   |     ^^^^^^^^^^^^^
+   |
+help: use `let _ = ...` to ignore the resulting value
+   |
+14 |     let _ = Select::all();
+   |     +++++++
+
+error: unused return value of `SelectFields::from` that must be used
+  --> tests/ui/fail/query/builder_result_dropped.rs:15:5
+   |
+15 |     Select::all().from("person");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: use `let _ = ...` to ignore the resulting value
+   |
+15 |     let _ = Select::all().from("person");
+   |     +++++++
+
+error: unused return value of `If::when` that must be used
+  --> tests/ui/fail/query/builder_result_dropped.rs:16:5
+   |
+16 |     If::when(Expr::inline(true));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: use `let _ = ...` to ignore the resulting value
+   |
+16 |     let _ = If::when(Expr::inline(true));
+   |     +++++++
+
+error: unused return value of `IfCondition::then` that must be used
+  --> tests/ui/fail/query/builder_result_dropped.rs:17:5
+   |
+17 |     If::when(Expr::inline(true)).then(Expr::inline(1));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: use `let _ = ...` to ignore the resulting value
+   |
+17 |     let _ = If::when(Expr::inline(true)).then(Expr::inline(1));
+   |     +++++++
+
+error: unused return value of `If::otherwise` that must be used
+  --> tests/ui/fail/query/builder_result_dropped.rs:18:5
+   |
+18 | /     If::when(Expr::inline(true))
+19 | |         .then(Expr::inline(1))
+20 | |         .otherwise(Expr::inline(2));
+   | |___________________________________^
+   |
+help: use `let _ = ...` to ignore the resulting value
+   |
+18 |     let _ = If::when(Expr::inline(true))
+   |     +++++++

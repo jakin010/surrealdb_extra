@@ -9,7 +9,7 @@ error[E0599]: no method named `content` found for struct `surrealdb_extra::query
   | |_________|
   |
   |
-  = note: the method was found for `surrealdb_extra::query::Update<NoData>`
+  = note: the method was found for `surrealdb_extra::query::Update`
 
 error[E0599]: no method named `set` found for struct `surrealdb_extra::query::Update<Document>` in the current scope
   --> tests/ui/fail/query/update_two_data_clauses.rs:10:10
@@ -23,8 +23,8 @@ error[E0599]: no method named `set` found for struct `surrealdb_extra::query::Up
    |
    |
    = note: the method was found for
+           - `surrealdb_extra::query::Update`
            - `surrealdb_extra::query::Update<Assign>`
-           - `surrealdb_extra::query::Update<NoData>`
 
 error[E0599]: no method named `merge` found for struct `surrealdb_extra::query::Update<Assign>` in the current scope
   --> tests/ui/fail/query/update_two_data_clauses.rs:13:10
@@ -37,7 +37,7 @@ error[E0599]: no method named `merge` found for struct `surrealdb_extra::query::
    | |_________|
    |
    |
-   = note: the method was found for `surrealdb_extra::query::Update<NoData>`
+   = note: the method was found for `surrealdb_extra::query::Update`
 
 error[E0599]: no method named `patch` found for struct `surrealdb_extra::query::Update<Unset>` in the current scope
   --> tests/ui/fail/query/update_two_data_clauses.rs:14:50
@@ -45,7 +45,7 @@ error[E0599]: no method named `patch` found for struct `surrealdb_extra::query::
 14 |     let _ = Update::new("person").unset(["age"]).patch(Value::None);
    |                                                  ^^^^^ method not found in `surrealdb_extra::query::Update<Unset>`
    |
-   = note: the method was found for `surrealdb_extra::query::Update<NoData>`
+   = note: the method was found for `surrealdb_extra::query::Update`
 
 error[E0599]: no method named `unset` found for struct `surrealdb_extra::query::Update<Document>` in the current scope
   --> tests/ui/fail/query/update_two_data_clauses.rs:15:56
@@ -54,5 +54,5 @@ error[E0599]: no method named `unset` found for struct `surrealdb_extra::query::
    |                                                        ^^^^^ method not found in `surrealdb_extra::query::Update<Document>`
    |
    = note: the method was found for
-           - `surrealdb_extra::query::Update<NoData>`
+           - `surrealdb_extra::query::Update`
            - `surrealdb_extra::query::Update<Unset>`

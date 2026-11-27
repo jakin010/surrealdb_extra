@@ -4,7 +4,7 @@ error[E0599]: no method named `unset` found for struct `surrealdb_extra::query::
 4 |     let _ = Update::new("person").set("name", "Tobie").unset(["age"]);
   |             ---------------------                      ^^^^^
   |             |
-  |             method `unset` is available on `surrealdb_extra::query::Update<NoData>`
+  |             method `unset` is available on `surrealdb_extra::query::Update`
   |
 help: there is a method `set` with a similar name, but with different arguments
  --> $WORKSPACE/surrealdb_extra/src/query/update.rs
@@ -18,7 +18,7 @@ error[E0599]: no method named `set` found for struct `surrealdb_extra::query::Up
 5 |     let _ = Update::new("person").unset(["age"]).set("name", "Tobie");
   |             ---------------------                ^^^
   |             |
-  |             method `set` is available on `surrealdb_extra::query::Update<NoData>`
+  |             method `set` is available on `surrealdb_extra::query::Update`
   |
 help: there is a method `unset` with a similar name, but with different arguments
  --> $WORKSPACE/surrealdb_extra/src/query/update.rs
@@ -36,5 +36,5 @@ error[E0599]: no method named `set_add` found for struct `surrealdb_extra::query
   |                                                  ^^^^^^^ method not found in `surrealdb_extra::query::Update<Unset>`
   |
   = note: the method was found for
+          - `surrealdb_extra::query::Update`
           - `surrealdb_extra::query::Update<Assign>`
-          - `surrealdb_extra::query::Update<NoData>`

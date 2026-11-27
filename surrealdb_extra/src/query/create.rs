@@ -1,12 +1,13 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+use crate::query::clause::Assignment;
 use crate::query::redacted::Redacted;
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::sealed::Sealed;
 use crate::query::{
-    Assign, Assignment, Content, DataState, Expr, Field, IntoExpr, IntoTargets, NoData, Query,
-    QueryError, Return, Statement, Target,
+    Assign, Content, DataState, Expr, Field, IntoExpr, IntoTargets, NoData, Query, QueryError,
+    Return, Statement, Target,
 };
 use crate::types::{Duration, SurrealValue, ToSql};
 
@@ -47,8 +48,8 @@ use crate::types::{Duration, SurrealValue, ToSql};
 /// to the same `SET`. `content` gives a `Create<Content>`, where no data
 /// method is offered. A `CREATE` without data is valid: `CREATE person`.
 ///
-/// Repeated targets append. `returning` and `timeout` replace an earlier
-/// call. `CREATE` has no `UNSET`, `MERGE`, `PATCH`, `REPLACE` or `VERSION`:
+/// Several targets go to [`new`](Create::new) as a list. `returning` and
+/// `timeout` replace an earlier call. `CREATE` has no `UNSET`, `MERGE`, `PATCH`, `REPLACE` or `VERSION`:
 /// on a new record they do nothing or the same as `CONTENT`.
 ///
 /// Used as an expression or a target, the statement renders in parentheses
@@ -243,12 +244,7 @@ impl<D: DataState> Sealed for Create<D> {
             Data::None => {}
             Data::Set(assignments) => {
                 writer.push_str(" SET ");
-                for (position, assignment) in assignments.iter().enumerate() {
-                    if position > 0 {
-                        writer.push_str(", ");
-                    }
-                    assignment.render(writer)?;
-                }
+                Assignment::render_all(assignments, writer)?;
             }
             Data::Content(document) => {
                 writer.push_str(" CONTENT ");

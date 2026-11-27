@@ -35,6 +35,7 @@ pub struct Throw {
 
 impl Throw {
     /// A `THROW` of a value, a parameter or any expression.
+    #[must_use]
     pub fn new(value: impl IntoExpr) -> Self {
         Self {
             value: value.into_expr(),

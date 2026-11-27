@@ -1,12 +1,12 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use super::clause::{Explain, IndexHint};
+use super::clause::{Assignment, Explain, IndexHint};
 use super::sql_writer::SqlWriter;
 use super::statement::sealed::Sealed;
 use super::{
-    Assign, Assignment, DataState, Document, Expr, Field, IntoExpr, IntoTargets, NoData, Query,
-    QueryError, Return, Statement, Target, Unset,
+    Assign, DataState, Document, Expr, Field, IntoExpr, IntoTargets, NoData, Query, QueryError,
+    Return, Statement, Target, Unset,
 };
 use crate::types::{Duration, SurrealValue, ToSql};
 
@@ -70,7 +70,7 @@ use crate::types::{Duration, SurrealValue, ToSql};
 /// );
 /// # Ok::<(), surrealdb_extra::query::QueryError>(())
 /// ```
-pub struct Update<D> {
+pub struct Update<D: DataState = NoData> {
     only: bool,
     targets: Vec<Target>,
     index: Option<IndexHint>,
@@ -102,6 +102,7 @@ impl Update<NoData> {
     /// Updates one target or a list of them: tables, records (a record
     /// range too), paths, parameters, raw fragments or nested statements.
     /// An empty list makes `build` fail with [`QueryError::EmptyList`].
+    #[must_use]
     pub fn new(targets: impl IntoTargets) -> Self {
         Self {
             only: false,
@@ -118,30 +119,35 @@ impl Update<NoData> {
 
     /// Sets the field to the value: `SET field = value`. A value that turns
     /// into `NONE` removes the field.
+    #[must_use]
     pub fn set(self, field: impl Into<Field>, value: impl IntoExpr) -> Update<Assign> {
         self.assign(Assignment::set(field, value))
     }
 
     /// Adds the value to the field, a number or an array:
     /// `SET field += value`.
+    #[must_use]
     pub fn set_add(self, field: impl Into<Field>, value: impl IntoExpr) -> Update<Assign> {
         self.assign(Assignment::set_add(field, value))
     }
 
     /// Subtracts the value from the field, a number or an array:
     /// `SET field -= value`.
+    #[must_use]
     pub fn set_subtract(self, field: impl Into<Field>, value: impl IntoExpr) -> Update<Assign> {
         self.assign(Assignment::set_subtract(field, value))
     }
 
     /// Adds the value to the array field unless it holds it already:
     /// `SET field +?= value`.
+    #[must_use]
     pub fn set_add_unique(self, field: impl Into<Field>, value: impl IntoExpr) -> Update<Assign> {
         self.assign(Assignment::set_add_unique(field, value))
     }
 
     /// Removes the fields: `UNSET a, b`. An empty list makes `build` fail
     /// with [`QueryError::EmptyList`].
+    #[must_use]
     pub fn unset<I>(self, fields: I) -> Update<Unset>
     where
         I: IntoIterator,
@@ -151,26 +157,30 @@ impl Update<NoData> {
     }
 
     /// Replaces each record with the document, keeping its id:
-    /// `CONTENT $qb_1`, the document bound as one variable.
+    /// `CONTENT $qb_n`, the document bound as one variable.
+    #[must_use]
     pub fn content(self, document: impl SurrealValue) -> Update<Document> {
         self.document(DocumentKind::Content, document)
     }
 
-    /// Merges the document into each record: `MERGE $qb_1`, the document
+    /// Merges the document into each record: `MERGE $qb_n`, the document
     /// bound as one variable.
+    #[must_use]
     pub fn merge(self, document: impl SurrealValue) -> Update<Document> {
         self.document(DocumentKind::Merge, document)
     }
 
     /// Changes each record with JSON Patch operations, an array of objects
     /// such as `{ op: "replace", path: "/name", value: "Tobie" }`:
-    /// `PATCH $qb_1`, the array bound as one variable.
+    /// `PATCH $qb_n`, the array bound as one variable.
+    #[must_use]
     pub fn patch(self, operations: impl SurrealValue) -> Update<Document> {
         self.document(DocumentKind::Patch, operations)
     }
 
     /// Replaces each record with the document, keeping its id:
-    /// `REPLACE $qb_1`, the document bound as one variable.
+    /// `REPLACE $qb_n`, the document bound as one variable.
+    #[must_use]
     pub fn replace(self, document: impl SurrealValue) -> Update<Document> {
         self.document(DocumentKind::Replace, document)
     }
@@ -341,7 +351,7 @@ impl<D: DataState> Update<D> {
         self.into_state(Data::Unset(unset))
     }
 
-    fn into_state<E>(self, data: Data) -> Update<E> {
+    fn into_state<E: DataState>(self, data: Data) -> Update<E> {
         Update {
             only: self.only,
             targets: self.targets,
@@ -360,25 +370,11 @@ impl<D: DataState> Update<D> {
             Data::None => {}
             Data::Set(assignments) => {
                 writer.push_str(" SET ");
-                for (position, assignment) in assignments.iter().enumerate() {
-                    if position > 0 {
-                        writer.push_str(", ");
-                    }
-                    assignment.render(writer)?;
-                }
+                Assignment::render_all(assignments, writer)?;
             }
             Data::Unset(fields) => {
-                const CLAUSE: &str = "unset";
-                if fields.is_empty() {
-                    return Err(QueryError::EmptyList { clause: CLAUSE });
-                }
                 writer.push_str(" UNSET ");
-                for (position, field) in fields.iter().enumerate() {
-                    if position > 0 {
-                        writer.push_str(", ");
-                    }
-                    field.render(writer, CLAUSE)?;
-                }
+                Field::render_all(fields, writer, "unset")?;
             }
             Data::Document { kind, value } => {
                 let (keyword, clause) = match kind {
@@ -395,7 +391,7 @@ impl<D: DataState> Update<D> {
     }
 }
 
-impl<D> Clone for Update<D> {
+impl<D: DataState> Clone for Update<D> {
     fn clone(&self) -> Self {
         Self {
             only: self.only,
@@ -411,7 +407,7 @@ impl<D> Clone for Update<D> {
     }
 }
 
-impl<D> fmt::Debug for Update<D> {
+impl<D: DataState> fmt::Debug for Update<D> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Every bound value sits in an `Expr`, whose `Debug` prints it as
         // `<redacted>`.

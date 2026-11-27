@@ -1,7 +1,12 @@
 use surrealdb_extra::query::Update;
 use surrealdb_extra::types::Value;
 
+fn touch() -> Update {
+    Update::new("person")
+}
+
 fn main() {
+    let _ = touch().build();
     let _ = Update::new("person").build();
     let _ = Update::new("person")
         .set("name", "Tobie")

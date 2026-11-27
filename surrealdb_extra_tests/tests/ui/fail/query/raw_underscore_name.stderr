@@ -1,0 +1,5 @@
+error: placeholder `{_}` can't be `_`: a placeholder captures a variable of its name, and `_` names none; give it a name, such as `{value}`
+ --> tests/ui/fail/query/raw_underscore_name.rs:4:18
+  |
+4 |     let _ = raw!("x = {_}");
+  |                  ^^^^^^^^^

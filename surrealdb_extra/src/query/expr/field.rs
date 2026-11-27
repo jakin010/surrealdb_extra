@@ -171,6 +171,23 @@ impl Field {
         Ok(())
     }
 
+    /// Writes the paths joined with `, `, or fails on an empty list, naming
+    /// `clause`.
+    pub(crate) fn render_all(
+        fields: &[Self], writer: &mut SqlWriter, clause: &'static str,
+    ) -> Result<(), QueryError> {
+        if fields.is_empty() {
+            return Err(QueryError::EmptyList { clause });
+        }
+        for (position, field) in fields.iter().enumerate() {
+            if position > 0 {
+                writer.push_str(", ");
+            }
+            field.render(writer, clause)?;
+        }
+        Ok(())
+    }
+
     /// Writes the steps as a path on an expression already written, so the
     /// first part gets its dot: `$user` then `.id`. `clause` is as for
     /// [`render`](Self::render).
@@ -280,6 +297,23 @@ mod tests {
 
     fn assert_renders(field: &Field, expected: &str) {
         assert_eq!(rendered(field).unwrap(), expected, "{field:?}");
+    }
+
+    #[test]
+    fn a_list_of_fields_renders_joined_with_commas() {
+        let mut writer = SqlWriter::new();
+        Field::render_all(&[Field::new("a.b"), Field::new("c")], &mut writer, "fetch").unwrap();
+        assert_eq!(writer.finish().sql(), "a.b, c");
+    }
+
+    #[test]
+    fn an_empty_list_of_fields_fails_naming_the_clause() {
+        let mut writer = SqlWriter::new();
+        let error = Field::render_all(&[], &mut writer, "unset").unwrap_err();
+        assert!(
+            matches!(error, QueryError::EmptyList { clause: "unset" }),
+            "{error:?}"
+        );
     }
 
     fn assert_empty(field: &Field, kind: &str, input: &str) {

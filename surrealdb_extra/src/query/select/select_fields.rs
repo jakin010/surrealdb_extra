@@ -32,6 +32,7 @@ impl SelectFields {
     /// Reads from one target or a list of them: `FROM a, b`.
     ///
     /// An empty list makes `build` fail with [`QueryError::EmptyList`].
+    #[must_use]
     pub fn from(self, targets: impl IntoTargets) -> Select {
         Select::new(self.projection, false, targets.into_targets())
     }
@@ -40,6 +41,7 @@ impl SelectFields {
     /// `FROM ONLY a`.
     ///
     /// SurrealDB fails at run time when the query gives more than one row.
+    #[must_use]
     pub fn from_only(self, targets: impl IntoTargets) -> Select {
         Select::new(self.projection, true, targets.into_targets())
     }

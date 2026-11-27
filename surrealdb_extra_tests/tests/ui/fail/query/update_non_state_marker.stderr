@@ -1,0 +1,17 @@
+error[E0277]: the trait bound `std::string::String: DataState` is not satisfied
+ --> tests/ui/fail/query/update_non_state_marker.rs:3:13
+  |
+3 | fn takes(_: Update<String>) {}
+  |             ^^^^^^^^^^^^^^ the trait `DataState` is not implemented for `std::string::String`
+  |
+  = help: the following other types implement trait `DataState`:
+            Assign
+            Content
+            Document
+            NoData
+            Unset
+note: required by a bound in `surrealdb_extra::query::Update`
+ --> $WORKSPACE/surrealdb_extra/src/query/update.rs
+  |
+  | pub struct Update<D: DataState = NoData> {
+  |                      ^^^^^^^^^ required by this bound in `Update`

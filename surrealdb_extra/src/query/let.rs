@@ -56,6 +56,7 @@ impl Let {
     /// `session`, and with [`QueryError::LetShadowsBinding`] when a raw
     /// fragment of the same query binds the name, anywhere in the query,
     /// also when the `LET` sits in a block that the fragment is outside.
+    #[must_use]
     pub fn new(name: impl Into<String>, value: impl IntoExpr) -> Self {
         Self {
             name: name.into(),
