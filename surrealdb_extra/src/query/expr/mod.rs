@@ -2,6 +2,7 @@
 mod expr;
 mod field;
 mod into_expr;
+mod operator;
 
 pub use expr::Expr;
 pub use field::Field;

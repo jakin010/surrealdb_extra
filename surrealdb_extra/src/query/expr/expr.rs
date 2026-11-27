@@ -1,5 +1,7 @@
 use std::fmt;
+use std::ops::{Add, Div, Mul, Not, Sub};
 
+use super::operator::Operator;
 use super::{Field, IntoExpr};
 use crate::query::QueryError;
 use crate::query::query::Redacted;
@@ -7,7 +9,7 @@ use crate::query::sql_writer::{SqlWriter, is_identifier};
 use crate::types::{SurrealValue, Table, ToSql, Value};
 
 /// A SurrealQL expression: a field, a value, a parameter, a function call,
-/// or a path on one of these.
+/// a path on one of these, or operators combining them.
 ///
 /// | Expression | SurrealQL |
 /// |---|---|
@@ -18,6 +20,19 @@ use crate::types::{SurrealValue, Table, ToSql, Value};
 /// | `Expr::none()`, `Expr::null()` | `NONE`, `NULL` |
 /// | `Expr::function("string::lowercase", [Expr::field("name")])` | `string::lowercase(name)` |
 /// | `Expr::value(record).outgoing("likes")` | `$qb_0->likes` |
+/// | `Expr::field("age").gte(18).and(Expr::field("active"))` | `age >= $qb_0 AND active` |
+/// | `Expr::field("price") * Expr::field("quantity") + 5` | `price * quantity + $qb_0` |
+/// | `!Expr::field("active")` | `!active` |
+///
+/// Operators are methods (`eq`, `contains`, `and`...) and the Rust
+/// operators `+`, `-`, `*`, `/` and `!`. The expression tree decides the
+/// grouping, never the order of the calls: the text gets parentheses where
+/// SurrealDB's precedence would read it differently, such as
+/// `(a OR b) AND c`, and around a comparison inside another comparison,
+/// `(a = b) = c`, which SurrealDB rejects bare. SurrealQL has no `NOT`
+/// keyword: `!` renders `!active`, or `!(a AND b)` for an operator
+/// expression. `1 + expr` can't be written in Rust; write
+/// `Expr::value(1) + expr`.
 ///
 /// `NONE` and `NULL` are written as keywords, never bound: a value that
 /// turns into [`Value::None`] or [`Value::Null`], such as `None::<String>`,
@@ -33,7 +48,12 @@ use crate::types::{SurrealValue, Table, ToSql, Value};
 /// let lowered = Expr::function("string::lowercase", [Expr::field("name")]);
 /// let user_id = Expr::param("user").part("id");
 /// let city: Expr = Field::new("address.city").into();
-/// # let _ = (lowered, user_id, city);
+/// let adult_vip = Expr::field("age")
+///     .gte(18)
+///     .and(Expr::field("tags").contains("vip"));
+/// let total = Expr::field("price") * Expr::field("quantity") + 5;
+/// let open = (!Expr::field("closed")).and(Expr::field("deleted_at").is_none());
+/// # let _ = (lowered, user_id, city, adult_vip, total, open);
 /// ```
 #[derive(Clone)]
 pub struct Expr {
@@ -48,8 +68,20 @@ enum Node {
     Param(String),
     None,
     Null,
-    Function { name: String, args: Vec<Expr> },
-    Path { base: Box<Expr>, path: Field },
+    Function {
+        name: String,
+        args: Vec<Expr>,
+    },
+    Path {
+        base: Box<Expr>,
+        path: Field,
+    },
+    Binary {
+        operator: Operator,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Not(Box<Expr>),
 }
 
 impl Expr {
@@ -150,6 +182,145 @@ impl Expr {
         self.with_path(|path| path.both(table))
     }
 
+    /// `self = other`.
+    #[must_use]
+    pub fn eq(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::Eq, other)
+    }
+
+    /// `self != other`.
+    #[must_use]
+    pub fn ne(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::Ne, other)
+    }
+
+    /// `self < other`.
+    #[must_use]
+    pub fn lt(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::Lt, other)
+    }
+
+    /// `self <= other`.
+    #[must_use]
+    pub fn lte(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::Lte, other)
+    }
+
+    /// `self > other`.
+    #[must_use]
+    pub fn gt(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::Gt, other)
+    }
+
+    /// `self >= other`.
+    #[must_use]
+    pub fn gte(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::Gte, other)
+    }
+
+    /// `self IN other`: the value is in the array `other`.
+    #[must_use]
+    pub fn is_in(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::In, other)
+    }
+
+    /// `self NOT IN other`: the value is not in the array `other`.
+    #[must_use]
+    pub fn not_in(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::NotIn, other)
+    }
+
+    /// `self ALLINSIDE other`: every element of `self` is in `other`.
+    #[must_use]
+    pub fn all_inside(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::AllInside, other)
+    }
+
+    /// `self ANYINSIDE other`: some element of `self` is in `other`.
+    #[must_use]
+    pub fn any_inside(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::AnyInside, other)
+    }
+
+    /// `self NONEINSIDE other`: no element of `self` is in `other`.
+    #[must_use]
+    pub fn none_inside(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::NoneInside, other)
+    }
+
+    /// `self CONTAINS other`: `self` holds the value `other`.
+    #[must_use]
+    pub fn contains(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::Contains, other)
+    }
+
+    /// `self CONTAINSNOT other`: `self` doesn't hold the value `other`.
+    #[must_use]
+    pub fn contains_not(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::ContainsNot, other)
+    }
+
+    /// `self CONTAINSALL other`: `self` holds every element of `other`.
+    #[must_use]
+    pub fn contains_all(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::ContainsAll, other)
+    }
+
+    /// `self CONTAINSANY other`: `self` holds some element of `other`.
+    #[must_use]
+    pub fn contains_any(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::ContainsAny, other)
+    }
+
+    /// `self CONTAINSNONE other`: `self` holds no element of `other`.
+    #[must_use]
+    pub fn contains_none(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::ContainsNone, other)
+    }
+
+    /// `self @@ other`: a full-text match, which needs a full-text index on
+    /// the field.
+    #[must_use]
+    pub fn matches(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::Matches, other)
+    }
+
+    /// `self AND other`.
+    #[must_use]
+    pub fn and(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::And, other)
+    }
+
+    /// `self OR other`.
+    #[must_use]
+    pub fn or(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::Or, other)
+    }
+
+    /// `self IS NONE`: the value is absent.
+    #[must_use]
+    pub fn is_none(self) -> Self {
+        self.binary(Operator::Is, Self::none())
+    }
+
+    /// `self IS NULL`: the value is `NULL`, which an absent value isn't.
+    #[must_use]
+    pub fn is_null(self) -> Self {
+        self.binary(Operator::Is, Self::null())
+    }
+
+    /// `self IS NOT NONE`: the value is present.
+    #[must_use]
+    pub fn is_not_none(self) -> Self {
+        self.binary(Operator::IsNot, Self::none())
+    }
+
+    /// `self IS NOT NULL`: the value isn't `NULL`.
+    #[must_use]
+    pub fn is_not_null(self) -> Self {
+        self.binary(Operator::IsNot, Self::null())
+    }
+
     /// Writes the expression, or fails on an empty field name or an invalid
     /// function name. `clause` names where the expression was given, such
     /// as `where`.
@@ -182,11 +353,69 @@ impl Expr {
                 writer.push_str(")");
             }
             Node::Path { base, path } => {
-                base.render(writer, clause)?;
+                base.render_grouped(writer, clause, base.is_operation())?;
                 path.render_after_expression(writer, clause)?;
+            }
+            Node::Binary {
+                operator,
+                left,
+                right,
+            } => {
+                left.render_grouped(writer, clause, left.needs_parentheses(*operator, false))?;
+                writer.push_str(" ");
+                writer.push_str(operator.text());
+                writer.push_str(" ");
+                right.render_grouped(writer, clause, right.needs_parentheses(*operator, true))?;
+            }
+            Node::Not(operand) => {
+                writer.push_str("!");
+                operand.render_grouped(writer, clause, operand.is_operation())?;
             }
         }
         Ok(())
+    }
+
+    fn render_grouped(
+        &self, writer: &mut SqlWriter, clause: &'static str, parenthesize: bool,
+    ) -> Result<(), QueryError> {
+        if parenthesize {
+            writer.push_str("(");
+            self.render(writer, clause)?;
+            writer.push_str(")");
+            Ok(())
+        } else {
+            self.render(writer, clause)
+        }
+    }
+
+    /// An operator expression: postfix paths and `!` bind tighter than it,
+    /// so it needs parentheses under them.
+    fn is_operation(&self) -> bool {
+        matches!(self.node, Node::Binary { .. } | Node::Not(_))
+    }
+
+    /// Whether this operand of `parent` needs parentheses for the text to
+    /// mean the tree. `!` binds tighter than every binary operator, and a
+    /// right operand at the parent's level is grouped unless both are the
+    /// same flat-chaining operator: `a - (b - c)`, and `a * (b / c)`, since
+    /// integer division truncates (`3 * (7 / 2)` is 9, `3 * 7 / 2` is 10).
+    fn needs_parentheses(&self, parent: Operator, is_right: bool) -> bool {
+        let Node::Binary { operator, .. } = self.node else {
+            return false;
+        };
+        operator.level() < parent.level()
+            || (operator.is_comparison() && parent.is_comparison())
+            || (is_right
+                && operator.level() == parent.level()
+                && !(operator == parent && parent.chains_flat()))
+    }
+
+    fn binary(self, operator: Operator, right: impl IntoExpr) -> Self {
+        Self::from_node(Node::Binary {
+            operator,
+            left: Box::new(self),
+            right: Box::new(right.into_expr()),
+        })
     }
 
     fn from_node(node: Node) -> Self {
@@ -214,6 +443,51 @@ impl Expr {
 impl From<Field> for Expr {
     fn from(field: Field) -> Self {
         Self::from_node(Node::Field(field))
+    }
+}
+
+impl<T: IntoExpr> Add<T> for Expr {
+    type Output = Self;
+
+    /// `self + other`.
+    fn add(self, other: T) -> Self {
+        self.binary(Operator::Add, other)
+    }
+}
+
+impl<T: IntoExpr> Sub<T> for Expr {
+    type Output = Self;
+
+    /// `self - other`.
+    fn sub(self, other: T) -> Self {
+        self.binary(Operator::Sub, other)
+    }
+}
+
+impl<T: IntoExpr> Mul<T> for Expr {
+    type Output = Self;
+
+    /// `self * other`.
+    fn mul(self, other: T) -> Self {
+        self.binary(Operator::Mul, other)
+    }
+}
+
+impl<T: IntoExpr> Div<T> for Expr {
+    type Output = Self;
+
+    /// `self / other`. Two integers divide to an integer, truncated.
+    fn div(self, other: T) -> Self {
+        self.binary(Operator::Div, other)
+    }
+}
+
+impl Not for Expr {
+    type Output = Self;
+
+    /// `!self`, or `!(..)` around an operator expression.
+    fn not(self) -> Self {
+        Self::from_node(Node::Not(Box::new(self)))
     }
 }
 
@@ -245,6 +519,17 @@ impl fmt::Debug for Node {
                 .field("base", base)
                 .field("path", path)
                 .finish(),
+            Self::Binary {
+                operator,
+                left,
+                right,
+            } => formatter
+                .debug_struct("Binary")
+                .field("operator", operator)
+                .field("left", left)
+                .field("right", right)
+                .finish(),
+            Self::Not(operand) => formatter.debug_tuple("Not").field(operand).finish(),
         }
     }
 }
@@ -547,5 +832,284 @@ mod tests {
         );
         assert!(!debug.contains("secret_id"), "{debug}");
         assert!(debug.contains("<redacted>"), "{debug}");
+    }
+
+    fn a() -> Expr {
+        Expr::field("a")
+    }
+
+    fn b() -> Expr {
+        Expr::field("b")
+    }
+
+    fn c() -> Expr {
+        Expr::field("c")
+    }
+
+    fn assert_all_unbound(cases: Vec<(Expr, &str)>) {
+        for (expr, expected) in cases {
+            assert_unbound(&expr, expected);
+        }
+    }
+
+    #[test]
+    fn each_operator_method_renders_its_operator() {
+        assert_all_unbound(vec![
+            (a().eq(b()), "a = b"),
+            (a().ne(b()), "a != b"),
+            (a().lt(b()), "a < b"),
+            (a().lte(b()), "a <= b"),
+            (a().gt(b()), "a > b"),
+            (a().gte(b()), "a >= b"),
+            (a().is_in(b()), "a IN b"),
+            (a().not_in(b()), "a NOT IN b"),
+            (a().all_inside(b()), "a ALLINSIDE b"),
+            (a().any_inside(b()), "a ANYINSIDE b"),
+            (a().none_inside(b()), "a NONEINSIDE b"),
+            (a().contains(b()), "a CONTAINS b"),
+            (a().contains_not(b()), "a CONTAINSNOT b"),
+            (a().contains_all(b()), "a CONTAINSALL b"),
+            (a().contains_any(b()), "a CONTAINSANY b"),
+            (a().contains_none(b()), "a CONTAINSNONE b"),
+            (a().matches(b()), "a @@ b"),
+            (a().and(b()), "a AND b"),
+            (a().or(b()), "a OR b"),
+        ]);
+    }
+
+    #[test]
+    fn the_is_methods_compare_with_none_and_null() {
+        assert_all_unbound(vec![
+            (Expr::field("x").is_none(), "x IS NONE"),
+            (Expr::field("x").is_null(), "x IS NULL"),
+            (Expr::field("x").is_not_none(), "x IS NOT NONE"),
+            (Expr::field("x").is_not_null(), "x IS NOT NULL"),
+            (
+                Expr::field("deleted_at").eq(Expr::null()),
+                "deleted_at = NULL",
+            ),
+            (Expr::field("x").eq(None::<i64>), "x = NONE"),
+        ]);
+    }
+
+    #[test]
+    fn bound_operands_are_numbered_in_the_order_of_the_text() {
+        let expr = Expr::field("age")
+            .gte(18_i64)
+            .and(Expr::field("tags").contains("vip"));
+        let query = built(&expr).unwrap();
+        assert_eq!(query.sql(), "age >= $qb_0 AND tags CONTAINS $qb_1");
+        assert_eq!(
+            query.variables(),
+            &variables(vec![
+                ("qb_0", 18_i64.into_value()),
+                ("qb_1", "vip".to_string().into_value()),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_right_grouped_tree_numbers_its_values_in_the_order_of_the_text() {
+        let expr = Expr::value(1_i64) - (Expr::value(2_i64) - Expr::value(3_i64));
+        let query = built(&expr).unwrap();
+        assert_eq!(query.sql(), "$qb_0 - ($qb_1 - $qb_2)");
+        assert_eq!(
+            query.variables(),
+            &variables(vec![
+                ("qb_0", 1_i64.into_value()),
+                ("qb_1", 2_i64.into_value()),
+                ("qb_2", 3_i64.into_value()),
+            ])
+        );
+    }
+
+    #[test]
+    fn rust_operators_render_arithmetic_and_negation() {
+        let query = built(&(Expr::field("a") + 1_i64)).unwrap();
+        assert_eq!(query.sql(), "a + $qb_0");
+        assert_eq!(query.variables().get("qb_0"), Some(&1_i64.into_value()));
+        assert_all_unbound(vec![
+            (a() + b(), "a + b"),
+            (a() - b(), "a - b"),
+            (a() * b(), "a * b"),
+            (a() / b(), "a / b"),
+            (a() + Field::new("b"), "a + b"),
+            (a() * Expr::inline(2_i64), "a * 2"),
+            (!Expr::field("active"), "!active"),
+        ]);
+    }
+
+    #[test]
+    fn not_leaves_a_single_operand_bare() {
+        assert_all_unbound(vec![
+            (!Expr::field("active"), "!active"),
+            (!Expr::param("flag"), "!$flag"),
+            (!Expr::function("f", [Expr::field("x")]), "!f(x)"),
+            (!Expr::inline(true), "!true"),
+            (!Expr::none(), "!NONE"),
+            (!Expr::param("user").part("active"), "!$user.active"),
+        ]);
+        assert_eq!(sql(&!Expr::value(true)), "!$qb_0");
+    }
+
+    #[test]
+    fn not_wraps_an_operator_expression() {
+        assert_all_unbound(vec![
+            (!a().and(b()), "!(a AND b)"),
+            (!!a(), "!(!a)"),
+            (!(a() + b()), "!(a + b)"),
+            (!a().eq(b()), "!(a = b)"),
+            (!a().is_none(), "!(a IS NONE)"),
+        ]);
+    }
+
+    #[test]
+    fn not_as_an_operand_binds_tighter_than_every_operator() {
+        assert_all_unbound(vec![
+            ((!a()).and(b()), "!a AND b"),
+            (b().or(!a()), "b OR !a"),
+            ((!a()).eq(b()), "!a = b"),
+            (!a() + b(), "!a + b"),
+            (b() * !a(), "b * !a"),
+            (b() - !a(), "b - !a"),
+        ]);
+    }
+
+    #[test]
+    fn mixed_precedence_keeps_the_grouping_of_the_tree() {
+        assert_all_unbound(vec![
+            (a().or(b()).and(c()), "(a OR b) AND c"),
+            (a().or(b().and(c())), "a OR b AND c"),
+            (!a().and(b()), "!(a AND b)"),
+            ((a() + b()).gt(c()), "a + b > c"),
+        ]);
+    }
+
+    #[test]
+    fn chained_comparisons_and_same_level_right_operands_get_parentheses() {
+        assert_all_unbound(vec![
+            (a().eq(b()).eq(c()), "(a = b) = c"),
+            (a().lt(b()).matches(c()), "(a < b) @@ c"),
+            (a() - (b() - c()), "a - (b - c)"),
+        ]);
+    }
+
+    #[test]
+    fn every_comparison_inside_a_comparison_gets_parentheses() {
+        assert_all_unbound(vec![
+            (a().eq(b().eq(c())), "a = (b = c)"),
+            (a().eq(b().lt(c())), "a = (b < c)"),
+            (a().lt(b()).eq(c()), "(a < b) = c"),
+            (a().matches(b()).eq(c()), "(a @@ b) = c"),
+            (a().matches(b().lt(c())), "a @@ (b < c)"),
+            (a().is_in(b()).is_none(), "(a IN b) IS NONE"),
+            (
+                a().contains(b()).ne(c().contains_not(b())),
+                "(a CONTAINS b) != (c CONTAINSNOT b)",
+            ),
+            (a().gt(b()).and(b().lt(c())), "a > b AND b < c"),
+        ]);
+    }
+
+    #[test]
+    fn chains_of_and_or_plus_and_times_render_flat_whichever_side_nests() {
+        assert_all_unbound(vec![
+            (a().and(b()).and(c()), "a AND b AND c"),
+            (a().and(b().and(c())), "a AND b AND c"),
+            (a().or(b()).or(c()), "a OR b OR c"),
+            (a().or(b().or(c())), "a OR b OR c"),
+            (a() + b() + c(), "a + b + c"),
+            (a() + (b() + c()), "a + b + c"),
+            (a() * b() * c(), "a * b * c"),
+            (a() * (b() * c()), "a * b * c"),
+        ]);
+    }
+
+    #[test]
+    fn minus_and_divide_group_only_a_right_operand() {
+        assert_all_unbound(vec![
+            (a() - b() - c(), "a - b - c"),
+            (a() - (b() - c()), "a - (b - c)"),
+            (a() / b() / c(), "a / b / c"),
+            (a() / (b() / c()), "a / (b / c)"),
+            (a() - (b() + c()), "a - (b + c)"),
+            (a() / (b() * c()), "a / (b * c)"),
+            (a() - b() + c(), "a - b + c"),
+            (a() / b() * c(), "a / b * c"),
+            (a() + b() - c(), "a + b - c"),
+            (a() * b() / c(), "a * b / c"),
+        ]);
+    }
+
+    #[test]
+    fn a_mixed_right_operand_at_the_same_level_keeps_its_parentheses() {
+        assert_all_unbound(vec![
+            (a() + (b() - c()), "a + (b - c)"),
+            (a() * (b() / c()), "a * (b / c)"),
+        ]);
+    }
+
+    #[test]
+    fn looser_operands_get_parentheses_on_either_side() {
+        assert_all_unbound(vec![
+            ((a() + b()) * c(), "(a + b) * c"),
+            (c() * (a() + b()), "c * (a + b)"),
+            ((a() - b()) / c(), "(a - b) / c"),
+            (a().or(b()).and(c()), "(a OR b) AND c"),
+            (c().and(a().or(b())), "c AND (a OR b)"),
+            (a().and(b()).eq(c()), "(a AND b) = c"),
+            (c().lt(a().or(b())), "c < (a OR b)"),
+            (a().eq(b()) + c(), "(a = b) + c"),
+            (a().matches(b()) * c(), "(a @@ b) * c"),
+        ]);
+    }
+
+    #[test]
+    fn tighter_operands_stay_bare() {
+        assert_all_unbound(vec![
+            (a() * b() + c(), "a * b + c"),
+            (c() + a() * b(), "c + a * b"),
+            (a().eq(b()).and(c()), "a = b AND c"),
+            (a().and(b()).or(c().and(a())), "a AND b OR c AND a"),
+            (a().lt(b() + c()), "a < b + c"),
+            (a().eq(b() * c()), "a = b * c"),
+        ]);
+    }
+
+    #[test]
+    fn a_path_on_an_operator_expression_groups_its_base() {
+        assert_all_unbound(vec![
+            ((a() + b()).part("x"), "(a + b).x"),
+            ((!a()).part("x"), "(!a).x"),
+            (a().eq(b()).index(0), "(a = b)[0]"),
+            ((a() + b()).outgoing("likes"), "(a + b)->likes"),
+            ((a() + b()).part("x").index(1), "(a + b).x[1]"),
+            ((a() + b()).part("x").eq(c()), "(a + b).x = c"),
+        ]);
+    }
+
+    #[test]
+    fn an_error_in_an_operand_fails_the_expression() {
+        let error = built(&Expr::field("a").eq(Expr::field(""))).unwrap_err();
+        assert_eq!(error.to_string(), "empty field path in `where`");
+        let expr = !(Expr::function("bad name", Vec::<Expr>::new()) + 1_i64);
+        assert!(matches!(
+            built(&expr),
+            Err(QueryError::InvalidFunctionName { name }) if name == "bad name"
+        ));
+    }
+
+    #[test]
+    fn debug_shows_operators_and_redacts_their_values() {
+        let expr = !(Expr::field("password").eq("hunter2-secret") + Expr::inline(1_i64));
+        let debug = format!("{expr:?}");
+        assert!(!debug.contains("hunter2"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
+        assert!(
+            debug.starts_with("Expr(Not(Expr(Binary { operator: Add"),
+            "{debug}"
+        );
+        assert!(debug.contains("operator: Eq"), "{debug}");
+        assert!(debug.contains("Inline(1)"), "{debug}");
     }
 }
