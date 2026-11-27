@@ -1,5 +1,5 @@
 use super::{Query, QueryError};
-use crate::types::{SurrealValue, Variables};
+use crate::types::{SurrealValue, ToSql, Value, Variables};
 
 /// The prefix of the variables the writer generates for bound values.
 pub(crate) const GENERATED_PREFIX: &str = "qb_";
@@ -66,7 +66,7 @@ impl SqlWriter {
     }
 
     /// Binds a value under a name the user chose, without writing text: the
-    /// user's own text refers to it. The same name bound again with an equal
+    /// user's own text refers to it. The same name bound again with the same
     /// value is bound once.
     pub(crate) fn bind(&mut self, name: &str, value: impl SurrealValue) -> Result<(), QueryError> {
         if !is_identifier(name) {
@@ -81,7 +81,7 @@ impl SqlWriter {
         }
         let value = value.into_value();
         match self.variables.get(name) {
-            Some(bound) if *bound == value => Ok(()),
+            Some(bound) if Self::is_same_value(bound, &value) => Ok(()),
             Some(_) => Err(QueryError::ConflictingBinding {
                 name: name.to_string(),
             }),
@@ -98,6 +98,13 @@ impl SqlWriter {
     )]
     pub(crate) fn finish(self) -> Query {
         Query::new(self.sql, self.variables)
+    }
+
+    /// `Value`'s `==` widens numbers, so `1`, `1.0` and `1dec` (and `0.0` and
+    /// `-0.0`) compare equal, yet SurrealQL tells them apart. Their SurrealQL
+    /// text keeps the number type and the sign.
+    fn is_same_value(bound: &Value, value: &Value) -> bool {
+        bound == value && bound.to_sql() == value.to_sql()
     }
 
     fn push_backticked(&mut self, name: &str) {
@@ -447,7 +454,7 @@ const KEYWORDS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::Value;
+    use crate::types::{Decimal, Number};
 
     fn name(name: &str) -> String {
         let mut writer = SqlWriter::new();
@@ -589,6 +596,46 @@ mod tests {
             writer.bind("x", 1_i64),
             Err(QueryError::ConflictingBinding { name }) if name == "x"
         ));
+    }
+
+    #[test]
+    fn numbers_of_different_types_or_signs_under_one_name_conflict() {
+        let cases: [(Value, Value); 6] = [
+            (1_i64.into_value(), 1.0_f64.into_value()),
+            (1.0_f64.into_value(), 1_i64.into_value()),
+            (
+                1_i64.into_value(),
+                Value::Number(Number::Decimal(Decimal::new(1, 0))),
+            ),
+            (
+                1.0_f64.into_value(),
+                Value::Number(Number::Decimal(Decimal::new(1, 0))),
+            ),
+            (0.0_f64.into_value(), (-0.0_f64).into_value()),
+            (vec![1_i64].into_value(), vec![1.0_f64].into_value()),
+        ];
+        for (first, second) in cases {
+            let mut writer = SqlWriter::new();
+            writer.bind("x", first.clone()).unwrap();
+            assert!(
+                matches!(
+                    writer.bind("x", second.clone()),
+                    Err(QueryError::ConflictingBinding { ref name }) if name == "x"
+                ),
+                "{first:?} then {second:?}"
+            );
+            assert_eq!(writer.finish().variables().get("x"), Some(&first));
+        }
+    }
+
+    #[test]
+    fn the_same_number_of_the_same_type_under_one_name_is_bound_once() {
+        let mut writer = SqlWriter::new();
+        writer.bind("x", 1.5_f64).unwrap();
+        writer.bind("x", 1.5_f64).unwrap();
+        writer.bind("y", vec![1_i64, 2]).unwrap();
+        writer.bind("y", vec![1_i64, 2]).unwrap();
+        assert_eq!(writer.finish().variables().iter().count(), 2);
     }
 
     #[test]

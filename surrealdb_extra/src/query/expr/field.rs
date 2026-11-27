@@ -91,6 +91,10 @@ impl Field {
 
     /// A path that starts at a graph step, such as
     /// `Field::graph().outgoing("likes")` for `->likes`.
+    ///
+    /// A path whose first step is [`all`](Self::all) or
+    /// [`index`](Self::index) has no field for it to apply to, and makes
+    /// `build` fail with [`QueryError::EmptyName`].
     pub fn graph() -> Self {
         Self::empty_path()
     }
@@ -151,6 +155,18 @@ impl Field {
                 clause,
             });
         }
+        let leading_step = match self.steps.first() {
+            Some(Step::All) => Some("*".to_string()),
+            Some(Step::Index(index)) => Some(format!("[{index}]")),
+            _ => None,
+        };
+        if let Some(input) = leading_step {
+            return Err(QueryError::EmptyName {
+                kind: "field path",
+                input,
+                clause,
+            });
+        }
         self.write_steps(writer, false);
         Ok(())
     }
@@ -179,15 +195,14 @@ impl Field {
 
     fn write_steps(&self, writer: &mut SqlWriter, after_expression: bool) {
         for (position, step) in self.steps.iter().enumerate() {
-            let follows = after_expression || position > 0;
             match step {
                 Step::Part(name) => {
-                    if follows {
+                    if after_expression || position > 0 {
                         writer.push_str(".");
                     }
                     writer.push_name(name);
                 }
-                Step::All => writer.push_str(if follows { ".*" } else { "*" }),
+                Step::All => writer.push_str(".*"),
                 Step::Index(index) => writer.push_str(&format!("[{index}]")),
                 Step::Outgoing(table) => {
                     writer.push_str("->");
@@ -404,6 +419,24 @@ mod tests {
         assert_empty(&Field::from_parts([""]), "field path", "");
         assert_empty(&Field::from_parts(["a", ""]), "field path", "a.");
         assert_empty(&Field::from_parts(["", "b"]), "field path", ".b");
+    }
+
+    #[test]
+    fn a_path_starting_at_all_or_index_fails_naming_the_step() {
+        assert_empty(&Field::graph().all(), "field path", "*");
+        assert_empty(&Field::graph().index(0), "field path", "[0]");
+        assert_empty(&Field::graph().index(-1).part("a"), "field path", "[-1]");
+        assert_eq!(
+            rendered(&Field::graph().index(0)).unwrap_err().to_string(),
+            "empty part in field path `[0]` in `fields`"
+        );
+    }
+
+    #[test]
+    fn all_and_index_after_a_name_or_graph_step_render() {
+        assert_renders(&Field::graph().part("a").all(), "a.*");
+        assert_renders(&Field::graph().outgoing("likes").all(), "->likes.*");
+        assert_renders(&Field::graph().outgoing("likes").index(0), "->likes[0]");
     }
 
     #[test]

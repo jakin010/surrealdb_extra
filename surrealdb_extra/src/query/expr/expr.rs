@@ -116,8 +116,9 @@ impl Expr {
     /// An existing parameter: `$name`, or `` $`odd name` `` when the name
     /// isn't an identifier. A keyword stays bare: `$limit`.
     ///
-    /// A name that starts with `qb_`, the prefix of the generated variables,
-    /// makes `build` fail with [`QueryError::ReservedPrefix`].
+    /// An empty name makes `build` fail with [`QueryError::EmptyName`], and
+    /// a name that starts with `qb_`, the prefix of the generated variables,
+    /// with [`QueryError::ReservedPrefix`].
     pub fn param(name: impl Into<String>) -> Self {
         Self::from_node(Node::Param(name.into()))
     }
@@ -337,6 +338,13 @@ impl Expr {
             Node::Value(value) => writer.push_value(value.clone()),
             Node::Inline(value) => writer.push_str(&value.to_sql()),
             Node::Param(name) => {
+                if name.is_empty() {
+                    return Err(QueryError::EmptyName {
+                        kind: "parameter name",
+                        input: String::new(),
+                        clause,
+                    });
+                }
                 if name.starts_with(GENERATED_PREFIX) {
                     return Err(QueryError::ReservedPrefix { name: name.clone() });
                 }
@@ -1156,6 +1164,18 @@ mod tests {
         assert!(matches!(
             built(&nested),
             Err(QueryError::ReservedPrefix { name }) if name == "qb_x"
+        ));
+    }
+
+    #[test]
+    fn an_empty_parameter_name_fails_naming_the_clause() {
+        let error = built(&Expr::param("")).unwrap_err();
+        assert_eq!(error.to_string(), "empty parameter name in `where`");
+        let nested = Expr::field("owner").eq(Expr::param("").part("id"));
+        assert!(matches!(
+            built(&nested),
+            Err(QueryError::EmptyName { kind: "parameter name", ref input, clause: "where" })
+                if input.is_empty()
         ));
     }
 

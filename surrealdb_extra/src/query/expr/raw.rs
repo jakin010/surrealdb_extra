@@ -17,7 +17,8 @@ use crate::types::{SurrealValue, Value};
 /// A bind name must match `[A-Za-z_][A-Za-z0-9_]*` and must not start with
 /// the reserved prefix `qb_`, which the generated variables use. One name
 /// bound twice, on one `Raw` or on two fragments of one query, is bound
-/// once when the values are equal. `bind` itself never fails: an invalid
+/// once when the values are the same, number type included: `1` and `1.0`
+/// are two different values. `bind` itself never fails: an invalid
 /// name, a reserved one or two different values for one name make `build`
 /// fail with a [`QueryError`] naming the variable.
 ///
@@ -188,6 +189,18 @@ mod tests {
         let error = built(&raw).unwrap_err();
         assert!(matches!(&error, QueryError::ConflictingBinding { name } if name == "a"));
         assert!(error.to_string().contains("`a`"), "{error}");
+    }
+
+    #[test]
+    fn an_int_and_a_float_under_one_name_in_two_fragments_conflict() {
+        let expr = Expr::field("a")
+            .gt(Raw::new("$x / 2").bind("x", 1_i64))
+            .and(Expr::field("b").eq(Raw::new("$x / 2").bind("x", 1.0_f64)));
+        let mut writer = SqlWriter::new();
+        assert!(matches!(
+            expr.render(&mut writer, "where"),
+            Err(QueryError::ConflictingBinding { name }) if name == "x"
+        ));
     }
 
     #[test]
