@@ -1,0 +1,128 @@
+#[cfg(feature = "query")]
+use crate::query::{Create, Delete, NoData, Select, Selection, Update};
+use crate::types::{RecordId, RecordIdKey};
+
+/// A database table. Derive it with `#[derive(Table)]`.
+///
+/// With the `query` feature, every table also gets query shortcuts:
+/// [`select`](Table::select), [`select_all`](Table::select_all),
+/// [`create`](Table::create), [`create_record`](Table::create_record),
+/// [`update`](Table::update), [`update_record`](Table::update_record),
+/// [`delete`](Table::delete) and [`delete_record`](Table::delete_record).
+/// They start a builder of [`crate::query`] aimed at the table or at one of
+/// its records.
+///
+/// A shortcut is an ordinary trait method. When the struct has an inherent
+/// method of the same name, `Person::select(..)` calls the inherent one, and
+/// `<Person as Table>::select(..)` calls the shortcut. When another trait
+/// with a method of the same name is in scope, `Person::select(..)` is
+/// ambiguous, and `<Person as Table>::select(..)` resolves it too.
+pub trait Table {
+    /// The table's name in the database.
+    const TABLE_NAME: &'static str;
+
+    /// Creates a record ID in this table, e.g. `user:abc`.
+    fn create_record_id(id: impl Into<RecordIdKey>) -> RecordId {
+        RecordId::new(Self::TABLE_NAME, id)
+    }
+
+    /// Selects a list of fields from this table: `SELECT a, b FROM person`.
+    ///
+    /// The same as [`Select::fields`]`(selections).from(Self::TABLE_NAME)`.
+    ///
+    /// ```
+    /// use surrealdb_extra::table::Table;
+    ///
+    /// #[derive(Table)]
+    /// #[table(name = "person")]
+    /// struct Person;
+    ///
+    /// let query = Person::select(["name", "age"]).build()?;
+    /// assert_eq!(query.sql(), "SELECT name, age FROM person");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    #[cfg(feature = "query")]
+    fn select<I>(selections: I) -> Select
+    where
+        I: IntoIterator,
+        I::Item: Into<Selection>,
+    {
+        Select::fields(selections).from(Self::TABLE_NAME)
+    }
+
+    /// Selects every field from this table: `SELECT * FROM person`.
+    ///
+    /// The same as [`Select::all`]`().from(Self::TABLE_NAME)`.
+    #[cfg(feature = "query")]
+    fn select_all() -> Select {
+        Select::all().from(Self::TABLE_NAME)
+    }
+
+    /// Creates a record in this table with a random ID: `CREATE person`.
+    ///
+    /// The same as [`Create::new`]`(types::Table::from(Self::TABLE_NAME))`.
+    #[cfg(feature = "query")]
+    fn create() -> Create<NoData> {
+        Create::new(crate::types::Table::from(Self::TABLE_NAME))
+    }
+
+    /// Creates the record with this ID in this table: `CREATE $qb_0`, with
+    /// `$qb_0` bound to the record ID.
+    ///
+    /// The same as [`Create::new`]`(Self::create_record_id(id))`.
+    #[cfg(feature = "query")]
+    fn create_record(id: impl Into<RecordIdKey>) -> Create<NoData> {
+        Create::new(Self::create_record_id(id))
+    }
+
+    /// Updates every record in this table: `UPDATE person`.
+    ///
+    /// The same as [`Update::new`]`(types::Table::from(Self::TABLE_NAME))`.
+    #[cfg(feature = "query")]
+    fn update() -> Update<NoData> {
+        Update::new(crate::types::Table::from(Self::TABLE_NAME))
+    }
+
+    /// Updates the record with this ID in this table: `UPDATE $qb_0`, with
+    /// `$qb_0` bound to the record ID.
+    ///
+    /// The same as [`Update::new`]`(Self::create_record_id(id))`.
+    #[cfg(feature = "query")]
+    fn update_record(id: impl Into<RecordIdKey>) -> Update<NoData> {
+        Update::new(Self::create_record_id(id))
+    }
+
+    /// Deletes every record in this table: `DELETE person`.
+    ///
+    /// The same as [`Delete::new`]`(types::Table::from(Self::TABLE_NAME))`.
+    #[cfg(feature = "query")]
+    fn delete() -> Delete {
+        Delete::new(crate::types::Table::from(Self::TABLE_NAME))
+    }
+
+    /// Deletes the record with this ID in this table: `DELETE $qb_0`, with
+    /// `$qb_0` bound to the record ID.
+    ///
+    /// The same as [`Delete::new`]`(Self::create_record_id(id))`.
+    ///
+    /// ```
+    /// use surrealdb_extra::table::Table;
+    /// use surrealdb_extra::types::{RecordId, SurrealValue};
+    ///
+    /// #[derive(Table)]
+    /// #[table(name = "person")]
+    /// struct Person;
+    ///
+    /// let query = Person::delete_record("tobie").build()?;
+    /// assert_eq!(query.sql(), "DELETE $qb_0");
+    /// assert_eq!(
+    ///     query.variables().get("qb_0"),
+    ///     Some(&RecordId::new("person", "tobie").into_value()),
+    /// );
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    #[cfg(feature = "query")]
+    fn delete_record(id: impl Into<RecordIdKey>) -> Delete {
+        Delete::new(Self::create_record_id(id))
+    }
+}

@@ -22,15 +22,7 @@
 //! assert_eq!(Person::TABLE_NAME, "people");
 //! ```
 
+mod table;
+
 pub use surrealdb_extra_derive::Table;
-
-/// A database table. Derive it with `#[derive(Table)]`.
-pub trait Table {
-    /// The table's name in the database.
-    const TABLE_NAME: &'static str;
-
-    /// Creates a record ID in this table, e.g. `user:abc`.
-    fn create_record_id(id: impl Into<crate::types::RecordIdKey>) -> crate::types::RecordId {
-        crate::types::RecordId::new(Self::TABLE_NAME, id)
-    }
-}
+pub use table::Table;

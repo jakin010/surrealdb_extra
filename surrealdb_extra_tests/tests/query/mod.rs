@@ -8,6 +8,7 @@ mod r#let;
 mod raw;
 mod select;
 mod subquery;
+mod table;
 mod throw;
 mod transaction;
 mod ui;
