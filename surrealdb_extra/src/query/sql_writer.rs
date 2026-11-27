@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::{Query, QueryError};
 use crate::types::{SurrealValue, ToSql, Value, Variables};
 
@@ -13,6 +15,8 @@ pub(crate) struct SqlWriter {
     sql: String,
     variables: Variables,
     next_generated: usize,
+    /// The names a `LET` has set, which no raw fragment may bind.
+    let_names: BTreeSet<String>,
 }
 
 impl SqlWriter {
@@ -21,6 +25,7 @@ impl SqlWriter {
             sql: String::new(),
             variables: Variables::new(),
             next_generated: 0,
+            let_names: BTreeSet::new(),
         }
     }
 
@@ -52,6 +57,21 @@ impl SqlWriter {
         }
     }
 
+    /// Writes `$name` for a `LET` and remembers the name. A raw fragment
+    /// of the same query that binds it, before or after, makes the query
+    /// ambiguous: the binding and the `LET` both set it. The caller rejects
+    /// `qb_` names first, so every user-named variable is a raw binding.
+    pub(crate) fn push_let_name(&mut self, name: &str) -> Result<(), QueryError> {
+        if self.variables.get(name).is_some() {
+            return Err(QueryError::LetShadowsBinding {
+                name: name.to_string(),
+            });
+        }
+        self.let_names.insert(name.to_string());
+        self.push_parameter_name(name);
+        Ok(())
+    }
+
     /// Binds a value as the next generated variable and writes `$qb_<n>`.
     pub(crate) fn push_value(&mut self, value: impl SurrealValue) {
         let name = format!("{GENERATED_PREFIX}{}", self.next_generated);
@@ -63,7 +83,7 @@ impl SqlWriter {
 
     /// Binds a value under a name the user chose, without writing text: the
     /// user's own text refers to it. The same name bound again with the same
-    /// value is bound once.
+    /// value is bound once; a name a `LET` of the query sets can't be bound.
     pub(crate) fn bind(&mut self, name: &str, value: impl SurrealValue) -> Result<(), QueryError> {
         if !is_identifier(name) {
             return Err(QueryError::InvalidBindName {
@@ -72,6 +92,11 @@ impl SqlWriter {
         }
         if name.starts_with(GENERATED_PREFIX) {
             return Err(QueryError::ReservedPrefix {
+                name: name.to_string(),
+            });
+        }
+        if self.let_names.contains(name) {
+            return Err(QueryError::LetShadowsBinding {
                 name: name.to_string(),
             });
         }
@@ -672,6 +697,43 @@ mod tests {
             writer.bind(valid, 1_i64).unwrap();
         }
         assert_eq!(writer.finish().variables().len(), 5);
+    }
+
+    #[test]
+    fn a_let_name_renders_as_a_parameter() {
+        let mut writer = SqlWriter::new();
+        writer.push_let_name("limit").unwrap();
+        writer.push_str(" ");
+        writer.push_let_name("odd name").unwrap();
+        assert_eq!(writer.finish().sql(), "$limit $`odd name`");
+    }
+
+    #[test]
+    fn binding_a_name_a_let_set_earlier_is_a_let_shadows_binding() {
+        let mut writer = SqlWriter::new();
+        writer.push_let_name("x").unwrap();
+        assert_eq!(
+            writer.bind("x", 1_i64).unwrap_err(),
+            QueryError::LetShadowsBinding {
+                name: "x".to_string()
+            }
+        );
+        writer.bind("y", 1_i64).unwrap();
+        assert!(writer.finish().variables().get("x").is_none());
+    }
+
+    #[test]
+    fn a_let_of_a_name_bound_earlier_is_a_let_shadows_binding() {
+        let mut writer = SqlWriter::new();
+        writer.bind("x", 1_i64).unwrap();
+        assert_eq!(
+            writer.push_let_name("x").unwrap_err(),
+            QueryError::LetShadowsBinding {
+                name: "x".to_string()
+            }
+        );
+        writer.push_let_name("y").unwrap();
+        writer.push_let_name("y").unwrap();
     }
 
     #[test]
