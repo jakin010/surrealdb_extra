@@ -6,11 +6,15 @@
 
 #![warn(missing_docs)]
 
+mod data_state;
 mod expr;
 mod query;
 mod query_error;
 mod sql_writer;
+mod statement;
 
+pub use data_state::{Assign, Content, DataState, Document, NoData, Unset};
 pub use expr::Field;
 pub use query::Query;
 pub use query_error::QueryError;
+pub use statement::Statement;
