@@ -16,6 +16,7 @@ mod redacted;
 mod select;
 mod sql_writer;
 mod statement;
+mod update;
 
 pub use clause::{Assignment, Group, IntoTargets, Order, Return, Selection, Target};
 pub use create::Create;
@@ -25,3 +26,4 @@ pub use query::Query;
 pub use query_error::QueryError;
 pub use select::{Select, SelectFields};
 pub use statement::Statement;
+pub use update::Update;
