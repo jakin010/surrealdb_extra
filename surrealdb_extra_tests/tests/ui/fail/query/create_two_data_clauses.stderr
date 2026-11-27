@@ -1,0 +1,40 @@
+error[E0599]: no method named `content` found for struct `surrealdb_extra::query::Create<Assign>` in the current scope
+ --> tests/ui/fail/query/create_two_data_clauses.rs:7:10
+  |
+5 |       let _ = Create::new("person")
+  |  _____________-
+6 | |         .set("name", "Tobie")
+7 | |         .content(Value::None);
+  | |         -^^^^^^^ method not found in `surrealdb_extra::query::Create<Assign>`
+  | |_________|
+  |
+  |
+  = note: the method was found for `surrealdb_extra::query::Create`
+
+error[E0599]: no method named `set` found for struct `surrealdb_extra::query::Create<Content>` in the current scope
+  --> tests/ui/fail/query/create_two_data_clauses.rs:10:10
+   |
+ 8 |       let _ = Create::new("person")
+   |  _____________-
+ 9 | |         .content(Value::None)
+10 | |         .set("name", "Tobie");
+   | |         -^^^ method not found in `surrealdb_extra::query::Create<Content>`
+   | |_________|
+   |
+   |
+   = note: the method was found for
+           - `surrealdb_extra::query::Create`
+           - `surrealdb_extra::query::Create<Assign>`
+
+error[E0599]: no method named `content` found for struct `surrealdb_extra::query::Create<Content>` in the current scope
+  --> tests/ui/fail/query/create_two_data_clauses.rs:13:10
+   |
+11 |       let _ = Create::new("person")
+   |  _____________-
+12 | |         .content(Value::None)
+13 | |         .content(Value::None);
+   | |         -^^^^^^^ method not found in `surrealdb_extra::query::Create<Content>`
+   | |_________|
+   |
+   |
+   = note: the method was found for `surrealdb_extra::query::Create`

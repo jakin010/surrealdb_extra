@@ -1,0 +1,17 @@
+error[E0599]: no method named `build` found for struct `SelectFields` in the current scope
+ --> tests/ui/fail/query/select_without_from.rs:4:27
+  |
+4 |     let _ = Select::all().build();
+  |                           ^^^^^ method not found in `SelectFields`
+
+error[E0599]: no method named `condition` found for struct `SelectFields` in the current scope
+ --> tests/ui/fail/query/select_without_from.rs:5:38
+  |
+5 |     let _ = Select::fields(["name"]).condition(true);
+  |                                      ^^^^^^^^^ method not found in `SelectFields`
+
+error[E0599]: no method named `limit` found for struct `SelectFields` in the current scope
+ --> tests/ui/fail/query/select_without_from.rs:6:35
+  |
+6 |     let _ = Select::value("name").limit(10);
+  |                                   ^^^^^ method not found in `SelectFields`

@@ -1,0 +1,25 @@
+error[E0599]: no method named `fields` found for struct `SelectFields` in the current scope
+ --> tests/ui/fail/query/select_value_with_fields.rs:4:35
+  |
+4 |     let _ = Select::value("name").fields(["age"]);
+  |                                   ^^^^^^ method not found in `SelectFields`
+
+error[E0599]: no method named `value` found for struct `SelectFields` in the current scope
+ --> tests/ui/fail/query/select_value_with_fields.rs:5:37
+  |
+5 |     let _ = Select::fields(["age"]).value("name");
+  |                                     ^^^^^ method not found in `SelectFields`
+
+error[E0599]: no method named `fields` found for struct `surrealdb_extra::query::Select` in the current scope
+ --> tests/ui/fail/query/select_value_with_fields.rs:6:50
+  |
+6 |     let _ = Select::value("name").from("person").fields(["age"]);
+  |                                                  ^^^^^^ this is an associated function, not a method
+  |
+  = note: found the following associated functions; to be used as methods, functions must have a `self` parameter
+  = note: the candidate is defined in an impl for the type `surrealdb_extra::query::Select`
+help: use associated function syntax instead
+  |
+6 -     let _ = Select::value("name").from("person").fields(["age"]);
+6 +     let _ = surrealdb_extra::query::Select::fields(["age"]);
+  |

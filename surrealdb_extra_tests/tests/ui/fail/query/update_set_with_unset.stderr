@@ -1,0 +1,40 @@
+error[E0599]: no method named `unset` found for struct `surrealdb_extra::query::Update<Assign>` in the current scope
+ --> tests/ui/fail/query/update_set_with_unset.rs:4:56
+  |
+4 |     let _ = Update::new("person").set("name", "Tobie").unset(["age"]);
+  |             ---------------------                      ^^^^^
+  |             |
+  |             method `unset` is available on `surrealdb_extra::query::Update<NoData>`
+  |
+help: there is a method `set` with a similar name, but with different arguments
+ --> $WORKSPACE/surrealdb_extra/src/query/update.rs
+  |
+  |     pub fn set(self, field: impl Into<Field>, value: impl IntoExpr) -> Self {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `set` found for struct `surrealdb_extra::query::Update<Unset>` in the current scope
+ --> tests/ui/fail/query/update_set_with_unset.rs:5:50
+  |
+5 |     let _ = Update::new("person").unset(["age"]).set("name", "Tobie");
+  |             ---------------------                ^^^
+  |             |
+  |             method `set` is available on `surrealdb_extra::query::Update<NoData>`
+  |
+help: there is a method `unset` with a similar name, but with different arguments
+ --> $WORKSPACE/surrealdb_extra/src/query/update.rs
+  |
+  | /     pub fn unset<I>(self, fields: I) -> Self
+  | |     where
+  | |         I: IntoIterator,
+  | |         I::Item: Into<Field>,
+  | |_____________________________^
+
+error[E0599]: no method named `set_add` found for struct `surrealdb_extra::query::Update<Unset>` in the current scope
+ --> tests/ui/fail/query/update_set_with_unset.rs:6:50
+  |
+6 |     let _ = Update::new("person").unset(["age"]).set_add("tags", "new");
+  |                                                  ^^^^^^^ method not found in `surrealdb_extra::query::Update<Unset>`
+  |
+  = note: the method was found for
+          - `surrealdb_extra::query::Update<Assign>`
+          - `surrealdb_extra::query::Update<NoData>`

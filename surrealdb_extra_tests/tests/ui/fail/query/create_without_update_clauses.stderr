@@ -1,0 +1,29 @@
+error[E0599]: no method named `unset` found for struct `surrealdb_extra::query::Create<D>` in the current scope
+ --> tests/ui/fail/query/create_without_update_clauses.rs:5:35
+  |
+5 |     let _ = Create::new("person").unset(["age"]);
+  |                                   ^^^^^
+  |
+help: there is a method `set` with a similar name, but with different arguments
+ --> $WORKSPACE/surrealdb_extra/src/query/create.rs
+  |
+  |     pub fn set(self, field: impl Into<Field>, value: impl IntoExpr) -> Create<Assign> {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `merge` found for struct `surrealdb_extra::query::Create<D>` in the current scope
+ --> tests/ui/fail/query/create_without_update_clauses.rs:6:35
+  |
+6 |     let _ = Create::new("person").merge(Value::None);
+  |                                   ^^^^^ method not found in `surrealdb_extra::query::Create`
+
+error[E0599]: no method named `patch` found for struct `surrealdb_extra::query::Create<D>` in the current scope
+ --> tests/ui/fail/query/create_without_update_clauses.rs:7:35
+  |
+7 |     let _ = Create::new("person").patch(Value::None);
+  |                                   ^^^^^ method not found in `surrealdb_extra::query::Create`
+
+error[E0599]: no method named `replace` found for struct `surrealdb_extra::query::Create<D>` in the current scope
+ --> tests/ui/fail/query/create_without_update_clauses.rs:8:35
+  |
+8 |     let _ = Create::new("person").replace(Value::None);
+  |                                   ^^^^^^^ method not found in `surrealdb_extra::query::Create`
