@@ -1,0 +1,740 @@
+use super::{Query, QueryError};
+use crate::types::{SurrealValue, Variables};
+
+/// The prefix of the variables the writer generates for bound values.
+const GENERATED_PREFIX: &str = "qb_";
+
+/// Collects the SurrealQL text and the variables while a query renders.
+///
+/// Every builder renders into one writer, subqueries included, so the
+/// generated `$qb_<n>` numbers follow the order of the rendered text. It has
+/// no `Debug`: the variables may hold secrets.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the builders of later tickets render into it")
+)]
+pub(crate) struct SqlWriter {
+    sql: String,
+    variables: Variables,
+    next_generated: usize,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the builders of later tickets render into it")
+)]
+impl SqlWriter {
+    pub(crate) fn new() -> Self {
+        Self {
+            sql: String::new(),
+            variables: Variables::new(),
+            next_generated: 0,
+        }
+    }
+
+    /// Writes SurrealQL text as it is: keywords, operators, punctuation.
+    pub(crate) fn push_str(&mut self, text: &str) {
+        self.sql.push_str(text);
+    }
+
+    /// Writes a table name, field part or alias: bare when SurrealQL reads
+    /// it as that name, in backticks otherwise. The caller rejects an empty
+    /// name first, naming the clause.
+    pub(crate) fn push_name(&mut self, name: &str) {
+        if is_bare_name(name) {
+            self.sql.push_str(name);
+        } else {
+            self.push_backticked(name);
+        }
+    }
+
+    /// Writes `$name`, in backticks after the `$` unless it is an
+    /// identifier. After `$` the lexer reads no keyword, so `$limit` stays
+    /// bare.
+    pub(crate) fn push_parameter_name(&mut self, name: &str) {
+        self.sql.push('$');
+        if is_identifier(name) {
+            self.sql.push_str(name);
+        } else {
+            self.push_backticked(name);
+        }
+    }
+
+    /// Binds a value as the next generated variable and writes `$qb_<n>`.
+    pub(crate) fn push_value(&mut self, value: impl SurrealValue) {
+        let name = format!("{GENERATED_PREFIX}{}", self.next_generated);
+        self.next_generated += 1;
+        self.sql.push('$');
+        self.sql.push_str(&name);
+        self.variables.insert(name, value);
+    }
+
+    /// Binds a value under a name the user chose, without writing text: the
+    /// user's own text refers to it. The same name bound again with an equal
+    /// value is bound once.
+    pub(crate) fn bind(&mut self, name: &str, value: impl SurrealValue) -> Result<(), QueryError> {
+        if !is_identifier(name) {
+            return Err(QueryError::InvalidBindName {
+                name: name.to_string(),
+            });
+        }
+        if name.starts_with(GENERATED_PREFIX) {
+            return Err(QueryError::ReservedPrefix {
+                name: name.to_string(),
+            });
+        }
+        let value = value.into_value();
+        match self.variables.get(name) {
+            Some(bound) if *bound == value => Ok(()),
+            Some(_) => Err(QueryError::ConflictingBinding {
+                name: name.to_string(),
+            }),
+            None => {
+                self.variables.insert(name, value);
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn finish(self) -> Query {
+        Query::new(self.sql, self.variables)
+    }
+
+    fn push_backticked(&mut self, name: &str) {
+        self.sql.push('`');
+        for character in name.chars() {
+            if matches!(character, '`' | '\\') {
+                self.sql.push('\\');
+            }
+            self.sql.push(character);
+        }
+        self.sql.push('`');
+    }
+}
+
+/// Whether `text` matches `[A-Za-z_][A-Za-z0-9_]*`.
+fn is_identifier(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// Whether SurrealQL reads `name` bare as a name: an identifier that is no
+/// keyword, and not `NaN` or `Infinity`, which the lexer reads as numbers
+/// (spelled exactly so; `nan` is an identifier).
+fn is_bare_name(name: &str) -> bool {
+    is_identifier(name) && !is_keyword(name) && name != "NaN" && name != "Infinity"
+}
+
+/// Whether `name` spells a keyword, compared ASCII case-insensitively as the
+/// lexer does.
+fn is_keyword(name: &str) -> bool {
+    KEYWORDS
+        .binary_search_by(|keyword| {
+            keyword
+                .bytes()
+                .cmp(name.bytes().map(|byte| byte.to_ascii_uppercase()))
+        })
+        .is_ok()
+}
+
+/// SurrealQL's keywords and their other spellings, upper case and sorted by
+/// byte. Copied from `KW_TEXT` and `ALIASES` in `src/kw.rs` of
+/// `surrealdb-parser-next` 4.0.0 (the same in 4.0.1).
+const KEYWORDS: &[&str] = &[
+    "ACCESS",
+    "AFTER",
+    "ALGORITHM",
+    "ALL",
+    "ALLINSIDE",
+    "ALTER",
+    "ALWAYS",
+    "ANALYZER",
+    "AND",
+    "ANDKW",
+    "ANY",
+    "ANYINSIDE",
+    "API",
+    "ARRAY",
+    "AS",
+    "ASC",
+    "ASCENDING",
+    "ASCII",
+    "ASSERT",
+    "ASYNC",
+    "AT",
+    "AUDIENCE",
+    "AUTHENTICATE",
+    "AUTO",
+    "BACKEND",
+    "BATCH",
+    "BEARER",
+    "BEFORE",
+    "BEGIN",
+    "BINDINGS",
+    "BLANK",
+    "BM25",
+    "BOOL",
+    "BREAK",
+    "BUCKET",
+    "BY",
+    "BYTES",
+    "CAMEL",
+    "CANCEL",
+    "CAPABILITIES",
+    "CAPACITY",
+    "CASCADE",
+    "CHANGEFEED",
+    "CHANGES",
+    "CHINESE",
+    "CLASS",
+    "COLLATE",
+    "COLLECTION",
+    "COLUMNS",
+    "COMMENT",
+    "COMMIT",
+    "COMPACT",
+    "COMPATIBILITY",
+    "COMPUTED",
+    "CONCURRENTLY",
+    "CONFIG",
+    "CONTAINS",
+    "CONTAINSALL",
+    "CONTAINSANY",
+    "CONTAINSNONE",
+    "CONTAINSNOT",
+    "CONTENT",
+    "CONTEXT",
+    "CONTINUE",
+    "COUNT",
+    "CREATE",
+    "DATABASE",
+    "DATETIME",
+    "DB",
+    "DECIMAL",
+    "DEFAULT",
+    "DEFINE",
+    "DEFINER",
+    "DELETE",
+    "DESC",
+    "DESCENDING",
+    "DIFF",
+    "DIGEST",
+    "DIMENSION",
+    "DIST",
+    "DISTANCE",
+    "DROP",
+    "DUPLICATE",
+    "DURATION",
+    "EDGENGRAM",
+    "EDGES",
+    "EFC",
+    "ELSE",
+    "END",
+    "ENFORCED",
+    "EVENT",
+    "EXCLUDE",
+    "EXISTING",
+    "EXISTS",
+    "EXPIRED",
+    "EXPLAIN",
+    "EXPUNGE",
+    "EXT",
+    "EXTEND_CANDIDATES",
+    "EXTENSION",
+    "FALLBACK",
+    "FALSE",
+    "FEATURE",
+    "FETCH",
+    "FIELD",
+    "FIELDS",
+    "FILE",
+    "FILTERS",
+    "FLEX",
+    "FLEXI",
+    "FLEXIBLE",
+    "FLOAT",
+    "FN",
+    "FOR",
+    "FROM",
+    "FULL",
+    "FULLTEXT",
+    "FUNCTION",
+    "FUNCTIONS",
+    "GEOMETRY",
+    "GET",
+    "GRANT",
+    "GRAPHQL",
+    "GRAPHQL_ALIAS",
+    "GRAPHQL_DEPRECATED",
+    "GROUP",
+    "HASHED_VECTOR",
+    "HEADERS",
+    "HIGHLIGHTS",
+    "HNSW",
+    "IF",
+    "IGNORE",
+    "IN",
+    "INCLUDE",
+    "INDEX",
+    "INFO",
+    "INLINE",
+    "INSERT",
+    "INSIDE",
+    "INT",
+    "INTERSECTS",
+    "INTO",
+    "INVOKER",
+    "IS",
+    "ISSUER",
+    "JAPANESE",
+    "JWKS",
+    "JWT",
+    "KEEP_PRUNED_CONNECTIONS",
+    "KEY",
+    "KILL",
+    "KOREAN",
+    "KV",
+    "LET",
+    "LIGHTWEIGHT",
+    "LIMIT",
+    "LINE",
+    "LIVE",
+    "LM",
+    "LOWERCASE",
+    "M",
+    "M0",
+    "MAPPER",
+    "MATERIALIZE",
+    "MAXDEPTH",
+    "MERGE",
+    "MIDDLEWARE",
+    "MIGRATE",
+    "ML",
+    "MOD",
+    "MODEL",
+    "MODULE",
+    "MULTILINE",
+    "MULTIPOINT",
+    "MULTIPOLYGON",
+    "NAMESPACE",
+    "NGRAM",
+    "NO",
+    "NOINDEX",
+    "NONE",
+    "NONEINSIDE",
+    "NORMAL",
+    "NOT",
+    "NOTINSIDE",
+    "NS",
+    "NULL",
+    "NUMBER",
+    "NUMERIC",
+    "OBJECT",
+    "OMIT",
+    "ON",
+    "ONLY",
+    "OPTION",
+    "OR",
+    "ORDER",
+    "ORIGINAL",
+    "OUT",
+    "OUTSIDE",
+    "OVERWRITE",
+    "PARALLEL",
+    "PARAM",
+    "PASSHASH",
+    "PASSSCRAM",
+    "PASSWORD",
+    "PATCH",
+    "PERMISSIONS",
+    "POINT",
+    "POLYGON",
+    "POST",
+    "POSTINGS_CACHE",
+    "POSTINGS_ORDER",
+    "PREPARE",
+    "PUNCT",
+    "PURGE",
+    "PUT",
+    "RAND",
+    "RANGE",
+    "READONLY",
+    "REBUILD",
+    "RECORD",
+    "REFERENCE",
+    "REFERENCES",
+    "REFRESH",
+    "REGEX",
+    "REJECT",
+    "RELATE",
+    "RELATION",
+    "REMOVE",
+    "REPLACE",
+    "RETRY",
+    "RETURN",
+    "REVOKE",
+    "REVOKED",
+    "ROLES",
+    "ROOT",
+    "ROWS",
+    "SC",
+    "SCHEMAFUL",
+    "SCHEMAFULL",
+    "SCHEMALESS",
+    "SECURITY",
+    "SEGMENT",
+    "SELECT",
+    "SEQUENCE",
+    "SESSION",
+    "SET",
+    "SHOW",
+    "SIGNATURES",
+    "SIGNER",
+    "SIGNIN",
+    "SIGNUP",
+    "SILO",
+    "SINCE",
+    "SLEEP",
+    "SNOWBALL",
+    "SPATIAL",
+    "SPLIT",
+    "START",
+    "STRICT",
+    "STRING",
+    "STRUCTURE",
+    "SYSTEM",
+    "TABLE",
+    "TABLES",
+    "TB",
+    "TEMPFILES",
+    "TERMS_CACHE",
+    "TERMS_ORDER",
+    "THEN",
+    "THROW",
+    "TIMEOUT",
+    "TO",
+    "TOKEN",
+    "TOKENIZERS",
+    "TRACE",
+    "TRANSACTION",
+    "TRUE",
+    "TYPE",
+    "ULID",
+    "UNDECLARED",
+    "UNIQUE",
+    "UNSET",
+    "UNSIGNED",
+    "UPDATE",
+    "UPPERCASE",
+    "UPSERT",
+    "URL",
+    "USE",
+    "USER",
+    "USING",
+    "UUID",
+    "VALUE",
+    "VALUES",
+    "VERSION",
+    "VS",
+    "WHEN",
+    "WHERE",
+    "WITH",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Value;
+
+    fn name(name: &str) -> String {
+        let mut writer = SqlWriter::new();
+        writer.push_name(name);
+        writer.finish().sql().to_string()
+    }
+
+    fn parameter(name: &str) -> String {
+        let mut writer = SqlWriter::new();
+        writer.push_parameter_name(name);
+        writer.finish().sql().to_string()
+    }
+
+    #[test]
+    fn values_are_numbered_from_zero_in_the_order_they_are_written() {
+        let mut writer = SqlWriter::new();
+        writer.push_str("SELECT * FROM person WHERE age > ");
+        writer.push_value(18_i64);
+        writer.push_str(" AND name = ");
+        writer.push_value("tobie".to_string());
+        writer.push_str(" AND active = ");
+        writer.push_value(true);
+        let query = writer.finish();
+
+        assert_eq!(
+            query.sql(),
+            "SELECT * FROM person WHERE age > $qb_0 AND name = $qb_1 AND active = $qb_2"
+        );
+        let variables: Vec<(String, Value)> = query.variables().clone().into_iter().collect();
+        assert_eq!(
+            variables,
+            vec![
+                ("qb_0".to_string(), 18_i64.into_value()),
+                ("qb_1".to_string(), "tobie".to_string().into_value()),
+                ("qb_2".to_string(), true.into_value()),
+            ]
+        );
+    }
+
+    #[test]
+    fn numbering_goes_past_nine_without_gaps() {
+        let mut writer = SqlWriter::new();
+        for number in 0..12_i64 {
+            writer.push_value(number);
+            writer.push_str(" ");
+        }
+        let query = writer.finish();
+        assert!(query.sql().ends_with("$qb_9 $qb_10 $qb_11 "));
+        assert_eq!(query.variables().len(), 12);
+        assert_eq!(query.variables().get("qb_11"), Some(&11_i64.into_value()));
+    }
+
+    #[test]
+    fn two_writers_fed_the_same_calls_give_the_same_query() {
+        fn render() -> Query {
+            let mut writer = SqlWriter::new();
+            writer.push_str("UPDATE ");
+            writer.push_name("user-archive");
+            writer.push_str(" SET ");
+            writer.push_name("value");
+            writer.push_str(" = ");
+            writer.push_value(1_i64);
+            writer.push_str(" WHERE x = ");
+            writer.push_parameter_name("zeta");
+            writer.push_str(" OR y = ");
+            writer.push_parameter_name("alpha");
+            writer.bind("zeta", 2_i64).unwrap();
+            writer.bind("alpha", 3_i64).unwrap();
+            writer.push_value("b".to_string());
+            writer.finish()
+        }
+
+        let first = render();
+        assert_eq!(first, render());
+        assert_eq!(
+            first.sql(),
+            "UPDATE `user-archive` SET `value` = $qb_0 WHERE x = $zeta OR y = $alpha$qb_1"
+        );
+        let names: Vec<&String> = first.variables().iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["alpha", "qb_0", "qb_1", "zeta"]);
+    }
+
+    #[test]
+    fn an_empty_writer_finishes_as_an_empty_query() {
+        let query = SqlWriter::new().finish();
+        assert_eq!(query.sql(), "");
+        assert!(query.variables().is_empty());
+    }
+
+    #[test]
+    fn bind_adds_the_variable_without_writing_text_or_using_a_number() {
+        let mut writer = SqlWriter::new();
+        writer.push_str("age > $min AND name = ");
+        writer.bind("min", 18_i64).unwrap();
+        writer.push_value("tobie".to_string());
+        let query = writer.finish();
+
+        assert_eq!(query.sql(), "age > $min AND name = $qb_0");
+        assert_eq!(query.variables().get("min"), Some(&18_i64.into_value()));
+        assert_eq!(query.variables().len(), 2);
+    }
+
+    #[test]
+    fn a_name_bound_twice_with_the_same_value_is_bound_once() {
+        let mut writer = SqlWriter::new();
+        writer.bind("min", 18_i64).unwrap();
+        writer.bind("min", 18_i64).unwrap();
+        let query = writer.finish();
+        assert_eq!(query.variables().len(), 1);
+        assert_eq!(query.variables().get("min"), Some(&18_i64.into_value()));
+    }
+
+    #[test]
+    fn a_name_bound_to_two_different_values_is_a_conflicting_binding() {
+        let mut writer = SqlWriter::new();
+        writer.bind("min", 18_i64).unwrap();
+        let error = writer.bind("min", 21_i64).unwrap_err();
+        assert_eq!(
+            error,
+            QueryError::ConflictingBinding {
+                name: "min".to_string()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "variable `min` is bound to two different values"
+        );
+        assert_eq!(
+            writer.finish().variables().get("min"),
+            Some(&18_i64.into_value())
+        );
+    }
+
+    #[test]
+    fn values_of_different_types_under_one_name_conflict() {
+        let mut writer = SqlWriter::new();
+        writer.bind("x", "1".to_string()).unwrap();
+        assert!(matches!(
+            writer.bind("x", 1_i64),
+            Err(QueryError::ConflictingBinding { name }) if name == "x"
+        ));
+    }
+
+    #[test]
+    fn a_bind_name_with_the_generated_prefix_is_reserved() {
+        for reserved in ["qb_", "qb_0", "qb_x"] {
+            let mut writer = SqlWriter::new();
+            let error = writer.bind(reserved, 1_i64).unwrap_err();
+            assert_eq!(
+                error,
+                QueryError::ReservedPrefix {
+                    name: reserved.to_string()
+                }
+            );
+            assert!(writer.finish().variables().is_empty());
+        }
+        let mut writer = SqlWriter::new();
+        writer.bind("QB_x", 1_i64).unwrap();
+        writer.bind("qbx", 1_i64).unwrap();
+        writer.bind("qb", 1_i64).unwrap();
+        assert_eq!(writer.finish().variables().len(), 3);
+    }
+
+    #[test]
+    fn a_bind_name_that_is_not_an_identifier_is_invalid() {
+        for invalid in ["", "a b", "1a", "a-b", "naïve", "$a", "a.b", "qb_a b"] {
+            let mut writer = SqlWriter::new();
+            let error = writer.bind(invalid, 1_i64).unwrap_err();
+            assert_eq!(
+                error,
+                QueryError::InvalidBindName {
+                    name: invalid.to_string()
+                }
+            );
+            assert!(writer.finish().variables().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_bind_name_may_be_a_keyword_or_start_with_an_underscore() {
+        let mut writer = SqlWriter::new();
+        for valid in ["value", "SELECT", "_", "_1", "a1_B"] {
+            writer.bind(valid, 1_i64).unwrap();
+        }
+        assert_eq!(writer.finish().variables().len(), 5);
+    }
+
+    #[test]
+    fn plain_names_render_bare() {
+        for plain in [
+            "person", "_private", "a1", "first_name", "Person", "nan", "infinity", "NAN", "x",
+        ] {
+            assert_eq!(name(plain), plain);
+        }
+    }
+
+    #[test]
+    fn keywords_render_in_backticks_in_any_case() {
+        for (keyword, expected) in [
+            ("value", "`value`"),
+            ("select", "`select`"),
+            ("SELECT", "`SELECT`"),
+            ("SeLeCt", "`SeLeCt`"),
+            ("from", "`from`"),
+            ("none", "`none`"),
+            ("extend_candidates", "`extend_candidates`"),
+            ("bm25", "`bm25`"),
+            ("asc", "`asc`"),
+            ("ns", "`ns`"),
+        ] {
+            assert_eq!(name(keyword), expected);
+        }
+    }
+
+    #[test]
+    fn nan_and_infinity_spelled_exactly_render_in_backticks() {
+        assert_eq!(name("NaN"), "`NaN`");
+        assert_eq!(name("Infinity"), "`Infinity`");
+    }
+
+    #[test]
+    fn names_with_other_characters_render_in_backticks_with_escapes() {
+        for (odd, expected) in [
+            ("user-archive", "`user-archive`"),
+            ("first name", "`first name`"),
+            ("1abc", "`1abc`"),
+            ("naïve", "`naïve`"),
+            ("名前", "`名前`"),
+            ("a`b", "`a\\`b`"),
+            ("a\\b", "`a\\\\b`"),
+            ("\\`", "`\\\\\\``"),
+            ("person:tobie", "`person:tobie`"),
+            ("a.b", "`a.b`"),
+            ("", "``"),
+        ] {
+            assert_eq!(name(odd), expected, "name {odd:?}");
+        }
+    }
+
+    #[test]
+    fn parameter_names_that_are_identifiers_render_bare_even_as_keywords() {
+        for (parameter_name, expected) in [
+            ("limit", "$limit"),
+            ("value", "$value"),
+            ("SELECT", "$SELECT"),
+            ("NaN", "$NaN"),
+            ("_x1", "$_x1"),
+        ] {
+            assert_eq!(parameter(parameter_name), expected);
+        }
+    }
+
+    #[test]
+    fn other_parameter_names_render_in_backticks_with_escapes() {
+        for (parameter_name, expected) in [
+            ("odd name", "$`odd name`"),
+            ("1a", "$`1a`"),
+            ("a-b", "$`a-b`"),
+            ("naïve", "$`naïve`"),
+            ("a`b", "$`a\\`b`"),
+            ("a\\b", "$`a\\\\b`"),
+        ] {
+            assert_eq!(parameter(parameter_name), expected);
+        }
+    }
+
+    #[test]
+    fn the_keyword_list_is_sorted_unique_and_upper_case() {
+        assert!(KEYWORDS.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(KEYWORDS.iter().all(|keyword| {
+            !keyword.is_empty()
+                && keyword
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+        }));
+        // 288 keywords and 10 other spellings in kw.rs.
+        assert_eq!(KEYWORDS.len(), 298);
+    }
+
+    #[test]
+    fn keyword_lookup_ignores_case_and_rejects_near_misses() {
+        assert!(is_keyword("value"));
+        assert!(is_keyword("Where"));
+        assert!(is_keyword("SCHEMAFUL"));
+        assert!(!is_keyword("selects"));
+        assert!(!is_keyword("selec"));
+        assert!(!is_keyword("person"));
+        assert!(!is_keyword(""));
+    }
+}
