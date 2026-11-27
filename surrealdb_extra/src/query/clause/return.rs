@@ -64,10 +64,6 @@ impl Return {
     }
 
     /// Writes the whole clause, `RETURN ..`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the builders of T-11 to T-13 call it")
-    )]
     pub(crate) fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
         const CLAUSE: &str = "return";
         writer.push_str("RETURN ");

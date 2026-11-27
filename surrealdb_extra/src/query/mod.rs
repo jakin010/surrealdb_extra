@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 mod clause;
+mod create;
 mod data_state;
 mod expr;
 mod query;
@@ -17,6 +18,7 @@ mod sql_writer;
 mod statement;
 
 pub use clause::{Assignment, Group, IntoTargets, Order, Return, Selection, Target};
+pub use create::Create;
 pub use data_state::{Assign, Content, DataState, Document, NoData, Unset};
 pub use expr::{Expr, Field, IntoExpr, Raw};
 pub use query::Query;

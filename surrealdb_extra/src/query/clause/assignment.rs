@@ -63,10 +63,6 @@ impl Assignment {
     }
 
     /// Writes the item, without `SET`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the builders of T-11 and T-12 call it")
-    )]
     pub(crate) fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
         const CLAUSE: &str = "set";
         self.field.render(writer, CLAUSE)?;
