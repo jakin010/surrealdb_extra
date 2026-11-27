@@ -6,6 +6,7 @@ What earlier tasks taught, so the next one doesn't repeat it. Design belongs in
 | File | What |
 |---|---|
 | [pitfalls.md](pitfalls.md) | What applies to every task, then tool and environment traps |
+| [lessons/2026-11-27-query-builder.md](lessons/2026-11-27-query-builder.md) | F-001 query builder: spec examples vs rules, parallel rounds in one worktree |
 
 ## Adding a lesson
 

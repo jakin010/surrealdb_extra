@@ -24,7 +24,8 @@ comes back in review after the tests have passed.
   checked after the overrides apply, not on the file alone; test the file
   and the override together.
 - **Probe the real system first** (a database's types, a tool's output) and
-  keep the results as test cases.
+  keep the results as test cases. A spec's examples are run too, after
+  applying the spec's own rules to them (escaping, precedence).
 - **Several processes sharing files or locks:** before coding, write down
   for each step what every other process and reader sees. Write your own
   mark before checking for the other side's, and change shared files only
@@ -55,6 +56,9 @@ comes back in review after the tests have passed.
   file run one at a time; a ticket's `touches` names the shared files its
   flow reaches (extensions, middleware, test helpers, schema). A ticket's
   note that it changed a file outside its touches is checked, not trusted.
+  Before a parallel round, add the module declarations, the re-exports and
+  every type two tickets of the round share, so each ticket compiles and
+  tests alone and none writes its own copy.
 
 ## Shell
 
