@@ -1,7 +1,7 @@
 use std::fmt;
 
 use super::{Expr, IntoExpr};
-use crate::query::query::Redacted;
+use crate::query::redacted::RedactedMap;
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::sealed::Sealed;
 use crate::query::{QueryError, Statement};
@@ -94,19 +94,10 @@ impl fmt::Debug for Raw {
         formatter
             .debug_struct("Raw")
             .field("text", &self.text)
-            .field("bindings", &RedactedBindings(&self.bindings))
-            .finish()
-    }
-}
-
-/// Debug-prints the bind names, with every value as `<redacted>`.
-struct RedactedBindings<'a>(&'a [(String, Value)]);
-
-impl fmt::Debug for RedactedBindings<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_map()
-            .entries(self.0.iter().map(|(name, _)| (name, Redacted)))
+            .field(
+                "bindings",
+                &RedactedMap(self.bindings.iter().map(|(name, _)| name)),
+            )
             .finish()
     }
 }

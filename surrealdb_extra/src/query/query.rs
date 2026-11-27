@@ -1,5 +1,6 @@
 use std::fmt;
 
+use crate::query::redacted::RedactedMap;
 use crate::types::Variables;
 
 /// A built query: SurrealQL text and the variables to bind with it.
@@ -55,29 +56,11 @@ impl fmt::Debug for Query {
         formatter
             .debug_struct("Query")
             .field("sql", &self.sql)
-            .field("variables", &RedactedVariables(&self.variables))
+            .field(
+                "variables",
+                &RedactedMap(self.variables.iter().map(|(name, _)| name)),
+            )
             .finish()
-    }
-}
-
-/// Debug-prints the variable names, with every value as `<redacted>`.
-struct RedactedVariables<'a>(&'a Variables);
-
-impl fmt::Debug for RedactedVariables<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_map()
-            .entries(self.0.iter().map(|(name, _)| (name, Redacted)))
-            .finish()
-    }
-}
-
-/// Debug-prints as `<redacted>`, in place of a bound value.
-pub(crate) struct Redacted;
-
-impl fmt::Debug for Redacted {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("<redacted>")
     }
 }
 

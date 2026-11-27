@@ -10,6 +10,7 @@ mod data_state;
 mod expr;
 mod query;
 mod query_error;
+mod redacted;
 mod sql_writer;
 mod statement;
 

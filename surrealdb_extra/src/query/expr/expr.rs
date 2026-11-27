@@ -3,7 +3,7 @@ use std::ops::{Add, Div, Mul, Not, Sub};
 
 use super::operator::Operator;
 use super::{Field, IntoExpr, Raw};
-use crate::query::query::Redacted;
+use crate::query::redacted::Redacted;
 use crate::query::sql_writer::{GENERATED_PREFIX, SqlWriter, is_identifier};
 use crate::query::statement::sealed::Sealed;
 use crate::query::{QueryError, Statement};
