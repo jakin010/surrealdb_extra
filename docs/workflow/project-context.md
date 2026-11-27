@@ -42,12 +42,12 @@ talk to SurrealDB.
 │       ├── common/               # crate-path helper (both derives), attribute helper (Table only)
 │       ├── table/                # Table name helpers (name.rs: snake_case default name)
 │       └── repr/mod.rs           # SurrealValueRepr expansion
-├── surrealdb_extra_tests/        # tests that need the derives expanded or a database
-│   └── tests/
-│       ├── lib.rs                # test binary root; the Table tests
-│       ├── repr/                 # repr tests: runtime, db, edge cases; ui.rs runs all trybuild cases
-│       └── ui/{pass,fail}/       # trybuild cases for both derives and their .stderr
-└── surrealdb_extra_tests_renamed/ # checks the derives under a renamed dependency
+└── surrealdb_extra_tests/        # tests that need the derives expanded or a database
+    ├── tests/
+    │   ├── lib.rs                # test binary root; the Table tests
+    │   ├── repr/                 # repr tests: runtime, db, edge cases; ui.rs runs all trybuild cases
+    │   └── ui/{pass,fail}/       # trybuild cases for both derives and their .stderr
+    └── renamed/                  # crate surrealdb_extra_tests_renamed: the derives under a renamed dependency
 ```
 Where new files go:
 - A new feature of the published crate: `surrealdb_extra/src/<feature>/`, behind

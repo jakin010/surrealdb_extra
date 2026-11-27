@@ -9,8 +9,10 @@ stored as integers. A Cargo workspace (edition 2024) of four crates:
 - `surrealdb_extra_derive`: the proc-macro crate behind both derives.
 - `surrealdb_extra_tests`: runtime tests against embedded SurrealDB
   (`kv-mem`) and the trybuild UI tests.
-- `surrealdb_extra_tests_renamed`: checks the derives find the crate when it
-  is a renamed dependency.
+- `surrealdb_extra_tests_renamed`, in `surrealdb_extra_tests/renamed/`:
+  checks the derives find the crate when it is a renamed dependency. It is
+  its own crate because a crate names each dependency once, and the main
+  tests crate uses the normal name.
 
 ## Where things are
 
@@ -225,7 +227,7 @@ follows it:
   expanded live in `surrealdb_extra_tests/tests/`: the `repr` tests in
   `repr/`, the older Table tests at the top of `lib.rs` (a new Table test
   goes in a `table/` folder). Renamed-dependency checks are in
-  `surrealdb_extra_tests_renamed`.
+  `surrealdb_extra_tests/renamed/`.
 - Doctests compile the README examples and the docs on public items; a docs
   change keeps them passing.
 - Test names are sentences that say what holds.
