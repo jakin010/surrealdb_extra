@@ -140,10 +140,6 @@ impl Field {
 
     /// Writes the path, or fails on an empty name, path or part. `clause`
     /// names where the path was given, such as `omit`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the builders of later tickets render fields")
-    )]
     pub(crate) fn render(
         &self, writer: &mut SqlWriter, clause: &'static str,
     ) -> Result<(), QueryError> {
@@ -162,10 +158,6 @@ impl Field {
     /// Writes the steps as a path on an expression already written, so the
     /// first part gets its dot: `$user` then `.id`. `clause` is as for
     /// [`render`](Self::render).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the builders of later tickets render expressions")
-    )]
     pub(crate) fn render_after_expression(
         &self, writer: &mut SqlWriter, clause: &'static str,
     ) -> Result<(), QueryError> {

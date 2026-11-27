@@ -3,7 +3,9 @@ mod expr;
 mod field;
 mod into_expr;
 mod operator;
+mod raw;
 
 pub use expr::Expr;
 pub use field::Field;
 pub use into_expr::IntoExpr;
+pub use raw::Raw;

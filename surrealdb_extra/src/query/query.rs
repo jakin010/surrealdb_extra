@@ -19,7 +19,7 @@ pub struct Query {
 impl Query {
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "the SQL writer is the first caller to come")
+        expect(dead_code, reason = "the first `build` of a later ticket calls it")
     )]
     pub(crate) fn new(sql: String, variables: Variables) -> Self {
         Self { sql, variables }

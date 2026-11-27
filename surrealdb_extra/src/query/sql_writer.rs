@@ -2,28 +2,24 @@ use super::{Query, QueryError};
 use crate::types::{SurrealValue, Variables};
 
 /// The prefix of the variables the writer generates for bound values.
-const GENERATED_PREFIX: &str = "qb_";
+pub(crate) const GENERATED_PREFIX: &str = "qb_";
 
 /// Collects the SurrealQL text and the variables while a query renders.
 ///
 /// Every builder renders into one writer, subqueries included, so the
 /// generated `$qb_<n>` numbers follow the order of the rendered text. It has
 /// no `Debug`: the variables may hold secrets.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the builders of later tickets render into it")
-)]
 pub(crate) struct SqlWriter {
     sql: String,
     variables: Variables,
     next_generated: usize,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the builders of later tickets render into it")
-)]
 impl SqlWriter {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the first `build` of a later ticket calls it")
+    )]
     pub(crate) fn new() -> Self {
         Self {
             sql: String::new(),
@@ -96,6 +92,10 @@ impl SqlWriter {
         }
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the first `build` of a later ticket calls it")
+    )]
     pub(crate) fn finish(self) -> Query {
         Query::new(self.sql, self.variables)
     }

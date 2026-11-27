@@ -2,10 +2,11 @@ use std::fmt;
 use std::ops::{Add, Div, Mul, Not, Sub};
 
 use super::operator::Operator;
-use super::{Field, IntoExpr};
-use crate::query::QueryError;
+use super::{Field, IntoExpr, Raw};
 use crate::query::query::Redacted;
-use crate::query::sql_writer::{SqlWriter, is_identifier};
+use crate::query::sql_writer::{GENERATED_PREFIX, SqlWriter, is_identifier};
+use crate::query::statement::sealed::Sealed;
+use crate::query::{QueryError, Statement};
 use crate::types::{SurrealValue, Table, ToSql, Value};
 
 /// A SurrealQL expression: a field, a value, a parameter, a function call,
@@ -82,6 +83,7 @@ enum Node {
         right: Box<Expr>,
     },
     Not(Box<Expr>),
+    Raw(Raw),
 }
 
 impl Expr {
@@ -113,6 +115,9 @@ impl Expr {
 
     /// An existing parameter: `$name`, or `` $`odd name` `` when the name
     /// isn't an identifier. A keyword stays bare: `$limit`.
+    ///
+    /// A name that starts with `qb_`, the prefix of the generated variables,
+    /// makes `build` fail with [`QueryError::ReservedPrefix`].
     pub fn param(name: impl Into<String>) -> Self {
         Self::from_node(Node::Param(name.into()))
     }
@@ -324,10 +329,6 @@ impl Expr {
     /// Writes the expression, or fails on an empty field name or an invalid
     /// function name. `clause` names where the expression was given, such
     /// as `where`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the builders of later tickets render expressions")
-    )]
     pub(crate) fn render(
         &self, writer: &mut SqlWriter, clause: &'static str,
     ) -> Result<(), QueryError> {
@@ -335,7 +336,12 @@ impl Expr {
             Node::Field(field) => field.render(writer, clause)?,
             Node::Value(value) => writer.push_value(value.clone()),
             Node::Inline(value) => writer.push_str(&value.to_sql()),
-            Node::Param(name) => writer.push_parameter_name(name),
+            Node::Param(name) => {
+                if name.starts_with(GENERATED_PREFIX) {
+                    return Err(QueryError::ReservedPrefix { name: name.clone() });
+                }
+                writer.push_parameter_name(name);
+            }
             Node::None => writer.push_str("NONE"),
             Node::Null => writer.push_str("NULL"),
             Node::Function { name, args } => {
@@ -371,6 +377,7 @@ impl Expr {
                 writer.push_str("!");
                 operand.render_grouped(writer, clause, operand.is_operation())?;
             }
+            Node::Raw(raw) => raw.render(writer)?,
         }
         Ok(())
     }
@@ -388,10 +395,11 @@ impl Expr {
         }
     }
 
-    /// An operator expression: postfix paths and `!` bind tighter than it,
-    /// so it needs parentheses under them.
+    /// An operator expression, or a raw fragment, which may hold one:
+    /// postfix paths and `!` bind tighter than it, so it needs parentheses
+    /// under them.
     fn is_operation(&self) -> bool {
-        matches!(self.node, Node::Binary { .. } | Node::Not(_))
+        matches!(self.node, Node::Binary { .. } | Node::Not(_) | Node::Raw(_))
     }
 
     /// Whether this operand of `parent` needs parentheses for the text to
@@ -399,9 +407,12 @@ impl Expr {
     /// right operand at the parent's level is grouped unless both are the
     /// same flat-chaining operator: `a - (b - c)`, and `a * (b / c)`, since
     /// integer division truncates (`3 * (7 / 2)` is 9, `3 * 7 / 2` is 10).
+    /// A raw fragment is always grouped: its text may hold any operator.
     fn needs_parentheses(&self, parent: Operator, is_right: bool) -> bool {
-        let Node::Binary { operator, .. } = self.node else {
-            return false;
+        let operator = match self.node {
+            Node::Binary { operator, .. } => operator,
+            Node::Raw(_) => return true,
+            _ => return false,
         };
         operator.level() < parent.level()
             || (operator.is_comparison() && parent.is_comparison())
@@ -445,6 +456,24 @@ impl From<Field> for Expr {
         Self::from_node(Node::Field(field))
     }
 }
+
+impl From<Raw> for Expr {
+    fn from(raw: Raw) -> Self {
+        Self::from_node(Node::Raw(raw))
+    }
+}
+
+impl Sealed for Expr {
+    #[expect(
+        private_interfaces,
+        reason = "only this crate implements or calls it; outside the crate the trait can't be named"
+    )]
+    fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
+        Self::render(self, writer, "statement")
+    }
+}
+
+impl Statement for Expr {}
 
 impl<T: IntoExpr> Add<T> for Expr {
     type Output = Self;
@@ -530,6 +559,7 @@ impl fmt::Debug for Node {
                 .field("right", right)
                 .finish(),
             Self::Not(operand) => formatter.debug_tuple("Not").field(operand).finish(),
+            Self::Raw(raw) => raw.fmt(formatter),
         }
     }
 }
@@ -1111,5 +1141,127 @@ mod tests {
         );
         assert!(debug.contains("operator: Eq"), "{debug}");
         assert!(debug.contains("Inline(1)"), "{debug}");
+    }
+
+    #[test]
+    fn a_parameter_with_the_reserved_prefix_fails_naming_it() {
+        for name in ["qb_x", "qb_0", "qb_", "qb_ x"] {
+            let error = built(&Expr::param(name)).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("variable `{name}` uses the reserved prefix `qb_`")
+            );
+        }
+        let nested = Expr::field("a").eq(Expr::param("qb_x").part("id"));
+        assert!(matches!(
+            built(&nested),
+            Err(QueryError::ReservedPrefix { name }) if name == "qb_x"
+        ));
+    }
+
+    #[test]
+    fn a_parameter_differing_from_the_prefix_in_case_or_shape_is_allowed() {
+        assert_unbound(&Expr::param("QB_x"), "$QB_x");
+        assert_unbound(&Expr::param("qbx"), "$qbx");
+        assert_unbound(&Expr::param("a qb_"), "$`a qb_`");
+    }
+
+    #[test]
+    fn a_raw_inside_an_expression_keeps_the_generated_numbering() {
+        let expr = Expr::field("a")
+            .gt(Raw::new("$min + $qb_0").bind("min", 5_i64))
+            .and(Expr::field("b").eq(7_i64));
+        let expr = (Expr::value(1_i64) + Expr::field("c")).lt(9_i64).or(expr);
+        let query = built(&expr).unwrap();
+        assert_eq!(
+            query.sql(),
+            "$qb_0 + c < $qb_1 OR a > ($min + $qb_0) AND b = $qb_2"
+        );
+        assert_eq!(
+            query.variables(),
+            &variables(vec![
+                ("qb_0", 1_i64.into_value()),
+                ("qb_1", 9_i64.into_value()),
+                ("min", 5_i64.into_value()),
+                ("qb_2", 7_i64.into_value()),
+            ])
+        );
+    }
+
+    #[test]
+    fn one_name_bound_to_one_value_in_two_fragments_is_one_variable() {
+        let expr = Expr::field("a")
+            .eq(Raw::new("$x").bind("x", 1_i64))
+            .or(Expr::field("b").eq(Raw::new("$x + 1").bind("x", 1_i64)));
+        let query = built(&expr).unwrap();
+        assert_eq!(query.sql(), "a = ($x) OR b = ($x + 1)");
+        assert_eq!(
+            query.variables(),
+            &variables(vec![("x", 1_i64.into_value())])
+        );
+    }
+
+    #[test]
+    fn one_name_bound_to_two_values_in_two_fragments_fails_naming_it() {
+        let expr = Expr::function(
+            "f",
+            [
+                Raw::new("$x").bind("x", 1_i64),
+                Raw::new("$x").bind("x", 2_i64),
+            ],
+        );
+        let error = built(&expr).unwrap_err();
+        assert!(matches!(&error, QueryError::ConflictingBinding { name } if name == "x"));
+        assert!(error.to_string().contains("`x`"), "{error}");
+    }
+
+    #[test]
+    fn invalid_bind_names_in_a_nested_raw_fail_naming_the_variable() {
+        for name in ["qb_x", "", "a b", "1a"] {
+            let expr = Expr::field("a").eq(Raw::new("1").bind(name, 1_i64));
+            let error = built(&expr).unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    QueryError::ReservedPrefix { name: reported }
+                        | QueryError::InvalidBindName { name: reported }
+                        if reported == name
+                ),
+                "{name:?}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_raw_is_wrapped_as_an_operand_and_bare_elsewhere() {
+        let raw = || Raw::new("a OR b");
+        assert_unbound(&raw().into_expr(), "a OR b");
+        assert_unbound(&raw().into_expr().and(Expr::field("c")), "(a OR b) AND c");
+        assert_unbound(&Expr::field("c").and(raw()), "c AND (a OR b)");
+        assert_unbound(&!raw().into_expr(), "!(a OR b)");
+        assert_unbound(&raw().into_expr().part("x"), "(a OR b).x");
+        assert_unbound(&raw().into_expr().index(0), "(a OR b)[0]");
+        assert_unbound(&Expr::function("f", [raw(), raw()]), "f(a OR b, a OR b)");
+        assert_unbound(&raw().into_expr().eq(raw()), "(a OR b) = (a OR b)");
+    }
+
+    #[test]
+    fn an_expr_statement_renders_its_text_without_a_semicolon() {
+        let expr = Expr::field("a").gte(18_i64).and(Expr::param("user"));
+        let mut writer = SqlWriter::new();
+        Sealed::render(&expr, &mut writer).unwrap();
+        let query = writer.finish();
+        assert_eq!(query.sql(), "a >= $qb_0 AND $user");
+        assert_eq!(
+            query.variables(),
+            &variables(vec![("qb_0", 18_i64.into_value())])
+        );
+    }
+
+    #[test]
+    fn an_expr_statement_names_the_statement_in_its_errors() {
+        let mut writer = SqlWriter::new();
+        let error = Sealed::render(&Expr::field(""), &mut writer).unwrap_err();
+        assert_eq!(error.to_string(), "empty field path in `statement`");
     }
 }
