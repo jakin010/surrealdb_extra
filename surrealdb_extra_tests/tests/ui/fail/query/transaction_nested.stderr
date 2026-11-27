@@ -1,0 +1,77 @@
+error[E0277]: the trait bound `surrealdb_extra::query::Transaction: Statement` is not satisfied
+ --> tests/ui/fail/query/transaction_nested.rs:7:44
+  |
+7 |     let _ = Transaction::begin().statement(inner.clone()).commit();
+  |                                  --------- ^^^^^^^^^^^^^ the trait `Statement` is not implemented for `surrealdb_extra::query::Transaction`
+  |                                  |
+  |                                  required by a bound introduced by this call
+  |
+  = help: the following other types implement trait `Statement`:
+            Expr
+            If
+            IfElse
+            Let
+            Raw
+            Throw
+            surrealdb_extra::query::Create<D>
+            surrealdb_extra::query::Delete
+          and $N others
+note: required by a bound in `OpenTransaction::statement`
+ --> $WORKSPACE/surrealdb_extra/src/query/transaction/open_transaction.rs
+  |
+  |     pub fn statement(
+  |            --------- required by a bound in this associated function
+  |         mut self, statement: impl Statement + fmt::Debug + Send + Sync + 'static,
+  |                                   ^^^^^^^^^ required by this bound in `OpenTransaction::statement`
+
+error[E0277]: the trait bound `Batch: Statement` is not satisfied
+ --> tests/ui/fail/query/transaction_nested.rs:9:36
+  |
+9 |     let _ = Batch::new().statement(batch);
+  |                          --------- ^^^^^ the trait `Statement` is not implemented for `Batch`
+  |                          |
+  |                          required by a bound introduced by this call
+  |
+  = help: the following other types implement trait `Statement`:
+            Expr
+            If
+            IfElse
+            Let
+            Raw
+            Throw
+            surrealdb_extra::query::Create<D>
+            surrealdb_extra::query::Delete
+          and $N others
+note: required by a bound in `Batch::statement`
+ --> $WORKSPACE/surrealdb_extra/src/query/batch.rs
+  |
+  |     pub fn statement(
+  |            --------- required by a bound in this associated function
+  |         mut self, statement: impl Statement + fmt::Debug + Send + Sync + 'static,
+  |                                   ^^^^^^^^^ required by this bound in `Batch::statement`
+
+error[E0277]: the trait bound `surrealdb_extra::query::Transaction: Statement` is not satisfied
+  --> tests/ui/fail/query/transaction_nested.rs:10:36
+   |
+10 |     let _ = Block::new().statement(inner);
+   |                          --------- ^^^^^ the trait `Statement` is not implemented for `surrealdb_extra::query::Transaction`
+   |                          |
+   |                          required by a bound introduced by this call
+   |
+   = help: the following other types implement trait `Statement`:
+             Expr
+             If
+             IfElse
+             Let
+             Raw
+             Throw
+             surrealdb_extra::query::Create<D>
+             surrealdb_extra::query::Delete
+           and $N others
+note: required by a bound in `Block::statement`
+  --> $WORKSPACE/surrealdb_extra/src/query/if/block.rs
+   |
+   |     pub fn statement(
+   |            --------- required by a bound in this associated function
+   |         mut self, statement: impl Statement + fmt::Debug + Send + Sync + 'static,
+   |                                   ^^^^^^^^^ required by this bound in `Block::statement`

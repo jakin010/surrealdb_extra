@@ -1,0 +1,25 @@
+error[E0599]: no method named `else_if` found for struct `IfElse` in the current scope
+ --> tests/ui/fail/query/if_branch_after_otherwise.rs:7:10
+  |
+4 |       let _ = If::when(true)
+  |  _____________-
+5 | |         .then(Block::new())
+  | |          ------------------ method `else_if` is available on `If`
+6 | |         .otherwise(Block::new())
+7 | |         .else_if(false, Block::new());
+  | |         -^^^^^^^ method not found in `IfElse`
+  | |_________|
+  |
+
+error[E0599]: no method named `otherwise` found for struct `IfElse` in the current scope
+  --> tests/ui/fail/query/if_branch_after_otherwise.rs:11:10
+   |
+ 8 |       let _ = If::when(true)
+   |  _____________-
+ 9 | |         .then(Block::new())
+   | |          ------------------ method `otherwise` is available on `If`
+10 | |         .otherwise(Block::new())
+11 | |         .otherwise(Block::new());
+   | |         -^^^^^^^^^ private field, not a method
+   | |_________|
+   |

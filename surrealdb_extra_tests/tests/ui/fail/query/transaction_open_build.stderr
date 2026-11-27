@@ -1,0 +1,10 @@
+error[E0599]: no method named `build` found for struct `OpenTransaction` in the current scope
+ --> tests/ui/fail/query/transaction_open_build.rs:6:10
+  |
+4 |       let _ = Transaction::begin()
+  |  _____________-
+5 | |         .statement(Select::all().from("person"))
+6 | |         .build();
+  | |         -^^^^^ method not found in `OpenTransaction`
+  | |_________|
+  |
