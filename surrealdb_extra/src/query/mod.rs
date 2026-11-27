@@ -5,3 +5,9 @@
 //! needs no SurrealDB SDK: send the text and the variables with any client.
 
 #![warn(missing_docs)]
+
+mod query;
+mod query_error;
+
+pub use query::Query;
+pub use query_error::QueryError;
