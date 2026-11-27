@@ -1,5 +1,7 @@
-#[cfg(any(feature = "table", feature = "repr"))]
+#[cfg(any(feature = "table", feature = "repr", feature = "query"))]
 mod common;
+#[cfg(feature = "query")]
+mod query;
 #[cfg(feature = "repr")]
 mod repr;
 #[cfg(feature = "table")]
@@ -8,12 +10,14 @@ mod table;
 #[cfg(feature = "table")]
 use crate::table::name::{get_crate_path, get_table_name};
 
-#[cfg(any(feature = "table", feature = "repr"))]
+#[cfg(any(feature = "table", feature = "repr", feature = "query"))]
 use proc_macro::TokenStream;
 #[cfg(feature = "table")]
 use quote::quote;
 #[cfg(any(feature = "table", feature = "repr"))]
-use syn::{DeriveInput, parse_macro_input};
+use syn::DeriveInput;
+#[cfg(any(feature = "table", feature = "repr", feature = "query"))]
+use syn::parse_macro_input;
 
 #[cfg(feature = "table")]
 #[proc_macro_derive(Table, attributes(table))]
@@ -42,6 +46,15 @@ pub fn table(input: TokenStream) -> TokenStream {
 pub fn surreal_value_repr(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     repr::expand(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+#[cfg(feature = "query")]
+#[proc_macro]
+pub fn raw(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as query::raw::RawInput);
+    query::raw::expand(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

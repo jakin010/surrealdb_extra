@@ -4,6 +4,7 @@ mod delete;
 mod expr;
 mod r#if;
 mod r#let;
+mod raw;
 mod select;
 mod subquery;
 mod throw;
