@@ -146,8 +146,9 @@ fn placeholder_name(placeholder: &str, span: Span) -> Result<String> {
 
 /// The local variable a placeholder without an argument captures. A Rust
 /// keyword is written as a raw identifier (`r#type`); `self` stays as is.
+/// syn doesn't list `gen`, which edition 2024 reserves.
 fn captured_variable(name: &str, span: Span) -> Ident {
-    let is_plain_identifier = syn::parse_str::<Ident>(name).is_ok();
+    let is_plain_identifier = syn::parse_str::<Ident>(name).is_ok() && name != "gen";
     if is_plain_identifier || matches!(name, "self" | "Self" | "super" | "crate") {
         Ident::new(name, span)
     } else {
@@ -155,49 +156,51 @@ fn captured_variable(name: &str, span: Span) -> Ident {
     }
 }
 
-pub(crate) fn expand(input: &RawInput) -> Result<TokenStream2> {
-    let template = Template::parse(&input.text)?;
+impl RawInput {
+    pub(crate) fn expand(&self) -> Result<TokenStream2> {
+        let template = Template::parse(&self.text)?;
 
-    let mut given: Vec<(String, &NamedArgument)> = Vec::new();
-    for argument in &input.arguments {
-        let name = argument.name.unraw().to_string();
-        if given.iter().any(|(known, _)| *known == name) {
+        let mut given: Vec<(String, &NamedArgument)> = Vec::new();
+        for argument in &self.arguments {
+            let name = argument.name.unraw().to_string();
+            if given.iter().any(|(known, _)| *known == name) {
+                return Err(Error::new_spanned(
+                    &argument.name,
+                    format!("argument `{name}` is given twice"),
+                ));
+            }
+            given.push((name, argument));
+        }
+        if let Some((name, argument)) = given
+            .iter()
+            .find(|(name, _)| !template.names.contains(name))
+        {
             return Err(Error::new_spanned(
                 &argument.name,
-                format!("argument `{name}` is given twice"),
+                format!("argument `{name}` isn't used in the text"),
             ));
         }
-        given.push((name, argument));
-    }
-    if let Some((name, argument)) = given
-        .iter()
-        .find(|(name, _)| !template.names.contains(name))
-    {
-        return Err(Error::new_spanned(
-            &argument.name,
-            format!("argument `{name}` isn't used in the text"),
-        ));
-    }
 
-    let bindings = template.names.iter().map(|name| {
-        let value = match given.iter().find(|(known, _)| known == name) {
-            Some((_, argument)) => {
-                let value = &argument.value;
-                quote!(#value)
-            }
-            None => {
-                let variable = captured_variable(name, input.text.span());
-                quote!(#variable)
-            }
-        };
-        quote!(.bind(#name, #value))
-    });
+        let bindings = template.names.iter().map(|name| {
+            let value = match given.iter().find(|(known, _)| known == name) {
+                Some((_, argument)) => {
+                    let value = &argument.value;
+                    quote!(#value)
+                }
+                None => {
+                    let variable = captured_variable(name, self.text.span());
+                    quote!(#variable)
+                }
+            };
+            quote!(.bind(#name, #value))
+        });
 
-    let krate = crate::common::crate_path::surrealdb_extra_path();
-    let sql = LitStr::new(&template.sql, input.text.span());
-    Ok(quote! {
-        #krate::query::Raw::new(#sql) #(#bindings)*
-    })
+        let krate = crate::common::crate_path::surrealdb_extra_path();
+        let sql = LitStr::new(&template.sql, self.text.span());
+        Ok(quote! {
+            #krate::query::Raw::new(#sql) #(#bindings)*
+        })
+    }
 }
 
 #[cfg(test)]
@@ -216,7 +219,7 @@ mod tests {
     }
 
     fn expansion(input: TokenStream2) -> Result<String> {
-        Ok(expand(&syn::parse2(input)?)?.to_string())
+        Ok(syn::parse2::<RawInput>(input)?.expand()?.to_string())
     }
 
     #[test]
@@ -313,6 +316,15 @@ mod tests {
 
         let expanded = expansion(quote!("{type}", r#type = 1)).unwrap();
         assert!(expanded.contains(". bind (\"type\" , 1)"), "{expanded}");
+    }
+
+    #[test]
+    fn the_edition_2024_keyword_gen_captures_a_raw_identifier() {
+        let expanded = expansion(quote!("{gen}")).unwrap();
+        let expected = quote! {
+            ::surrealdb_extra::query::Raw::new("$gen").bind("gen", r#gen)
+        };
+        assert_eq!(expanded, expected.to_string());
     }
 
     #[test]

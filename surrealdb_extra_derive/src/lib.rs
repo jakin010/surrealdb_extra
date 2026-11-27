@@ -54,7 +54,8 @@ pub fn surreal_value_repr(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn raw(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as query::raw::RawInput);
-    query::raw::expand(&input)
+    input
+        .expand()
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

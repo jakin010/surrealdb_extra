@@ -215,7 +215,7 @@ fn db_returns_the_build_error_without_sending_anything() {
     });
 }
 
-async fn count_people(db: &Surreal<Db>) -> surrealdb::Result<Option<i64>> {
+async fn delete_nothing(db: &Surreal<Db>) -> surrealdb::Result<Option<i64>> {
     let mut response = Delete::new(Vec::<RecordId>::new()).db(db)?.await?;
     response.take(0)
 }
@@ -224,7 +224,7 @@ async fn count_people(db: &Surreal<Db>) -> surrealdb::Result<Option<i64>> {
 fn question_mark_turns_a_build_error_into_the_sdk_error() {
     run(async {
         let db = fresh().await?;
-        let error: Option<surrealdb_extra::types::Error> = count_people(&db).await.err();
+        let error: Option<surrealdb_extra::types::Error> = delete_nothing(&db).await.err();
         let expected = surrealdb_extra::types::Error::from(
             Delete::new(Vec::<RecordId>::new()).build().unwrap_err(),
         );

@@ -4,13 +4,23 @@ use crate::types::{RecordId, RecordIdKey};
 
 /// A database table. Derive it with `#[derive(Table)]`.
 ///
-/// With the `query` feature, every table also gets query shortcuts:
-/// [`select`](Table::select), [`select_all`](Table::select_all),
-/// [`create`](Table::create), [`create_record`](Table::create_record),
-/// [`update`](Table::update), [`update_record`](Table::update_record),
-/// [`delete`](Table::delete) and [`delete_record`](Table::delete_record).
-/// They start a builder of [`crate::query`] aimed at the table or at one of
-/// its records.
+#[cfg_attr(
+    feature = "query",
+    doc = "With the `query` feature, every table also gets query shortcuts:
+[`select`](Table::select), [`select_all`](Table::select_all),
+[`create`](Table::create), [`create_record`](Table::create_record),
+[`update`](Table::update), [`update_record`](Table::update_record),
+[`delete`](Table::delete) and [`delete_record`](Table::delete_record).
+They start a builder of [`crate::query`] aimed at the table or at one of
+its records."
+)]
+#[cfg_attr(
+    not(feature = "query"),
+    doc = "With the `query` feature, every table also gets query shortcuts:
+`select`, `select_all`, `create`, `create_record`, `update`,
+`update_record`, `delete` and `delete_record`. They start a query builder
+aimed at the table or at one of its records."
+)]
 ///
 /// A shortcut is an ordinary trait method. When the struct has an inherent
 /// method of the same name, `Person::select(..)` calls the inherent one, and

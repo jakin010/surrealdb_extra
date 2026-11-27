@@ -117,6 +117,14 @@ fn a_keyword_placeholder_captures_a_raw_identifier() {
 }
 
 #[test]
+fn the_edition_2024_keyword_gen_captures_a_raw_identifier() {
+    let r#gen = 7_i64;
+    let query = as_statement(raw!("{gen}")).unwrap();
+    assert_eq!(query.sql(), "$gen;");
+    assert_eq!(query.variables().get("gen"), Some(&7_i64.into_value()));
+}
+
+#[test]
 fn a_placeholder_shared_with_a_raw_of_another_value_fails_to_build() {
     let x = 1_i64;
     let error = Batch::new()
