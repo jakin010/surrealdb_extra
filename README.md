@@ -8,10 +8,10 @@ It builds on [`surrealdb-types`](https://docs.rs/surrealdb-types) (the same type
 
 ```toml
 [dependencies]
-surrealdb_extra = "0.13"
+surrealdb_extra = "0.14"
 
 # To also get the enum derive and the query builder with its SDK methods:
-# surrealdb_extra = { version = "0.13", features = ["repr", "surrealdb"] }
+# surrealdb_extra = { version = "0.14", features = ["repr", "surrealdb"] }
 ```
 
 | Feature | Default | What it adds |

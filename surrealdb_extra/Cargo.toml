@@ -11,7 +11,7 @@ keywords = ["surrealdb", "surrealdb_extra", "derive", "table", "database"]
 categories = ["database", "database-implementations"]
 
 [dependencies]
-surrealdb_extra_derive = { version = "0.13.1", path = "../surrealdb_extra_derive" }
+surrealdb_extra_derive = { version = "0.14.0", path = "../surrealdb_extra_derive" }
 surrealdb-types = { workspace = true }
 surrealdb = { workspace = true, optional = true, default-features = false }
 
