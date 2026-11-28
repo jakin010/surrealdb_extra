@@ -18,3 +18,7 @@ __*
 
 # Claude Code feature worktrees
 **/.claude/worktrees/
+
+# DB
+history.txt
+*.sql
