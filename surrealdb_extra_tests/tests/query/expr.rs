@@ -3,9 +3,11 @@ use std::time::Duration;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use surrealdb::types::{RecordId, SurrealValue, Value};
-use surrealdb_extra::query::{Create, Expr, Field, Order, Query, Select, Selection};
+use surrealdb_extra::query::{
+    Batch, Block, Create, Expr, Field, If, Order, Query, QueryError, Select, Selection,
+};
 
-use crate::embedded_db::{TestError, fetch, fresh, run};
+use crate::embedded_db::{TestError, fetch, fresh, run, select_value};
 
 /// One record `p:1` with fields of each kind, a full-text index on its
 /// `text`, and `person:1->likes:1->person:2`.
@@ -793,6 +795,223 @@ fn float_arithmetic_returns_what_rust_computes_for_the_same_grouping() {
             let (sql, value) = evaluate(&db, expr).await?;
             assert_eq!(value, expected.into_value(), "{sql}");
         }
+        Ok(())
+    });
+}
+
+// F-002/R-35, R-40, E-18, E-19, E-27
+
+fn object_keys(value: &Value) -> Vec<String> {
+    match value {
+        Value::Object(object) => {
+            let mut keys: Vec<String> = object.keys().cloned().collect();
+            keys.sort();
+            keys
+        }
+        other => panic!("expected an object, got {other:?}"),
+    }
+}
+
+#[test]
+fn call_compares_against_a_function_without_arguments_in_a_select() {
+    run(async {
+        let db = fresh().await?;
+        db.query(
+            "CREATE code:old SET expires_at = time::now() - 1h;
+             CREATE code:new SET expires_at = time::now() + 1h;",
+        )
+        .await?
+        .check()?;
+        let query = Select::value(Expr::field("id"))
+            .from("code")
+            .condition(Expr::field("expires_at").gt(Expr::call("time::now")))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT VALUE id FROM code WHERE expires_at > time::now()"
+        );
+        let ids: Vec<RecordId> = fetch(&db, query).await?;
+        assert_eq!(ids, vec![RecordId::new("code", "new")]);
+        Ok(())
+    });
+}
+
+#[test]
+fn call_with_an_invalid_name_fails_with_invalid_function_name() {
+    let error = Expr::call("time::now()").build().unwrap_err();
+    assert!(
+        matches!(&error, QueryError::InvalidFunctionName { name, .. } if name == "time::now()"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_object_example_renders_exactly_and_runs_with_its_parameter_set() {
+    run(async {
+        let db = fresh().await?;
+        let query = Expr::object([
+            (
+                "code_hash",
+                Expr::function("crypto::sha256", [Expr::param("code")]),
+            ),
+            (
+                "expires_at",
+                Expr::call("time::now") + Expr::inline(Duration::from_secs(600)),
+            ),
+        ])
+        .build()?;
+        assert_eq!(
+            query.sql(),
+            "{ code_hash: crypto::sha256($code), expires_at: time::now() + 10m }"
+        );
+        assert!(query.variables().is_empty());
+        let (sql, _) = query.into_parts();
+        let row: Value = db
+            .query(sql)
+            .bind(("code", "123456"))
+            .await?
+            .check()?
+            .take(0)?;
+        let expected: Value = select_value(&db, "RETURN crypto::sha256('123456')").await?;
+        assert_eq!(object_field(&row, "code_hash"), expected);
+        assert!(
+            matches!(object_field(&row, "expires_at"), Value::Datetime(_)),
+            "{row:?}"
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn object_keys_render_bare_or_quoted_and_come_back_unchanged() {
+    run(async {
+        let db = fresh().await?;
+        let keys = [
+            "value", "select", "NONE", "true", "a-b", "", "it's", r"back\slash", "NaN", "Infinity",
+            "nan", "1a", "a b",
+        ];
+        let query = Expr::object(keys.map(|key| (key, Expr::value(key.to_string())))).build()?;
+        assert_eq!(
+            query.sql(),
+            r"{ value: $qb_0, select: $qb_1, NONE: $qb_2, true: $qb_3, 'a-b': $qb_4, '': $qb_5, 'it\'s': $qb_6, 'back\\slash': $qb_7, 'NaN': $qb_8, 'Infinity': $qb_9, nan: $qb_10, '1a': $qb_11, 'a b': $qb_12 }"
+        );
+        let row: Value = fetch(&db, query).await?;
+        let mut expected: Vec<String> = keys.iter().map(ToString::to_string).collect();
+        expected.sort();
+        assert_eq!(object_keys(&row), expected);
+        for key in keys {
+            assert_eq!(object_field(&row, key), text(key), "{key}");
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn empty_and_nested_objects_and_arrays_render_and_run() {
+    run(async {
+        let db = fresh().await?;
+        let empty_object = Expr::object(Vec::<(&str, Expr)>::new()).build()?;
+        assert_eq!(empty_object.sql(), "{}");
+        let value: Value = fetch(&db, empty_object).await?;
+        assert_eq!(value, select_value::<Value>(&db, "RETURN {}").await?);
+
+        let empty_array = Expr::array(Vec::<Expr>::new()).build()?;
+        assert_eq!(empty_array.sql(), "[]");
+        let value: Value = fetch(&db, empty_array).await?;
+        assert_eq!(value, select_value::<Value>(&db, "RETURN []").await?);
+
+        let pair = Expr::array([1, 2]).build()?;
+        assert_eq!(pair.sql(), "[$qb_0, $qb_1]");
+        let value: Vec<i64> = fetch(&db, pair).await?;
+        assert_eq!(value, vec![1, 2]);
+
+        let nested = Expr::object([
+            (
+                "a",
+                Expr::object([("b", Expr::array([Expr::value(1), Expr::object([("c", 2)])]))]),
+            ),
+            ("d", Expr::array(Vec::<Expr>::new())),
+            ("e", Expr::object(Vec::<(&str, Expr)>::new())),
+        ])
+        .build()?;
+        assert_eq!(
+            nested.sql(),
+            "{ a: { b: [$qb_0, { c: $qb_1 }] }, d: [], e: {} }"
+        );
+        let value: Value = fetch(&db, nested).await?;
+        let expected: Value =
+            select_value(&db, "RETURN { a: { b: [1, { c: 2 }] }, d: [], e: {} }").await?;
+        assert_eq!(value, expected);
+        Ok(())
+    });
+}
+
+#[test]
+fn an_object_and_an_array_work_inside_a_select() {
+    run(async {
+        let db = seeded().await?;
+        let value = value_of(
+            &db,
+            Expr::object([
+                ("n", Expr::field("n")),
+                ("list", Expr::array([Expr::field("n"), Expr::inline(1)])),
+            ]),
+            "{ n: n, list: [n, 1] }",
+        )
+        .await?;
+        let expected: Value = select_value(&db, "RETURN { n: 5, list: [5, 1] }").await?;
+        assert_eq!(value, expected);
+        let first = value_of(
+            &db,
+            Expr::object([("a", Expr::field("tags"))])
+                .part("a")
+                .index(0),
+            "{ a: tags }.a[0]",
+        )
+        .await?;
+        assert_eq!(first, text("a"));
+        Ok(())
+    });
+}
+
+#[test]
+fn the_same_key_twice_fails_with_duplicate_key_naming_it() {
+    let error = Expr::object([("name", 1), ("age", 2), ("name", 3)])
+        .build()
+        .unwrap_err();
+    assert!(
+        matches!(&error, QueryError::DuplicateKey { key, .. } if key == "name"),
+        "{error:?}"
+    );
+    assert_eq!(error.to_string(), "duplicate key `name` in object");
+    let nested = Select::value(Expr::array([Expr::object([("a-b", 1), ("a-b", 2)])]))
+        .from("p")
+        .build()
+        .unwrap_err();
+    assert!(
+        matches!(&nested, QueryError::DuplicateKey { key, .. } if key == "a-b"),
+        "{nested:?}"
+    );
+}
+
+#[test]
+fn an_object_as_a_block_or_top_level_statement_renders_bare_and_returns_the_object() {
+    run(async {
+        let db = fresh().await?;
+        let expected: Value = select_value(&db, "RETURN { a: 1 }").await?;
+        let object = || Expr::object([("a", Expr::inline(1))]);
+
+        let block = If::when(Expr::inline(true))
+            .then(Block::new().statement(object()))
+            .build()?;
+        assert_eq!(block.sql(), "IF true { { a: 1 } }");
+        let value: Value = fetch(&db, block).await?;
+        assert_eq!(value, expected);
+
+        let top_level = Batch::new().statement(object()).build()?;
+        assert_eq!(top_level.sql(), "{ a: 1 };");
+        let value: Value = fetch(&db, top_level).await?;
+        assert_eq!(value, expected);
         Ok(())
     });
 }

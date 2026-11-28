@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::ops::{Add, Div, Mul, Not, Sub};
 use std::sync::Arc;
@@ -21,6 +22,9 @@ use crate::types::{SurrealValue, Table, ToSql, Value};
 /// | `Expr::param("user").part("id")` | `$user.id` |
 /// | `Expr::none()`, `Expr::null()` | `NONE`, `NULL` |
 /// | `Expr::function("string::lowercase", [Expr::field("name")])` | `string::lowercase(name)` |
+/// | `Expr::call("time::now")` | `time::now()` |
+/// | `Expr::object([("a", 1)])` | `{ a: $qb_0 }` |
+/// | `Expr::array([1, 2])` | `[$qb_0, $qb_1]` |
 /// | `Expr::value(record).outgoing("likes")` | `$qb_0->likes` |
 /// | `Expr::field("age").gte(18).and(Expr::field("active"))` | `age >= $qb_0 AND active` |
 /// | `Expr::field("price") * Expr::field("quantity") + 5` | `price * quantity + $qb_0` |
@@ -86,6 +90,8 @@ enum Node {
     Not(Box<Expr>),
     Raw(Raw),
     Subquery(Arc<dyn NestedStatement>),
+    Object(Vec<(String, Expr)>),
+    Array(Vec<Expr>),
 }
 
 /// A statement that can sit inside an expression. Shared, not copied, on
@@ -158,6 +164,84 @@ impl Expr {
             name: name.into(),
             args: args.into_iter().map(IntoExpr::into_expr).collect(),
         })
+    }
+
+    /// A function call without arguments: `name()`, the short form of
+    /// [`Expr::function`]`(name, [])`. The name is checked as
+    /// [`Expr::function`] checks it: an invalid one makes `build` fail with
+    /// [`QueryError::InvalidFunctionName`].
+    ///
+    /// ```
+    /// use surrealdb_extra::query::Expr;
+    ///
+    /// let fresh = Expr::field("expires_at").gt(Expr::call("time::now")).build()?;
+    /// assert_eq!(fresh.sql(), "expires_at > time::now()");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    pub fn call(name: impl Into<String>) -> Self {
+        Self::function(name, Vec::<Self>::new())
+    }
+
+    /// An object literal: `{ key: value, key: value }`, or `{}` without
+    /// pairs. The values render as any expression, so plain values are
+    /// bound as `$qb_<n>` in the order of the text.
+    ///
+    /// A key renders bare when it matches `[A-Za-z_][A-Za-z0-9_]*`, a
+    /// keyword such as `value` or `select` too, and isn't exactly `NaN` or
+    /// `Infinity`; any other key renders as a single-quoted string with `\`
+    /// and `'` escaped: `{ 'a-b': 3, '': 4 }`. The same key twice makes
+    /// `build` fail with [`QueryError::DuplicateKey`]. As a statement of
+    /// its own the object renders bare: SurrealDB reads `{ a: 1 }` there as
+    /// an object, not a block.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use surrealdb_extra::query::Expr;
+    ///
+    /// let content = Expr::object([
+    ///     ("code_hash", Expr::function("crypto::sha256", [Expr::param("code")])),
+    ///     ("expires_at", Expr::call("time::now") + Expr::inline(Duration::from_secs(600))),
+    /// ])
+    /// .build()?;
+    /// assert_eq!(
+    ///     content.sql(),
+    ///     "{ code_hash: crypto::sha256($code), expires_at: time::now() + 10m }"
+    /// );
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    pub fn object<I, K, V>(pairs: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: IntoExpr,
+    {
+        Self::from_node(Node::Object(
+            pairs
+                .into_iter()
+                .map(|(key, value)| (key.into(), value.into_expr()))
+                .collect(),
+        ))
+    }
+
+    /// An array literal: `[item, item]`, or `[]` without items. Plain
+    /// values are bound as `$qb_<n>` in the order of the text.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::Expr;
+    ///
+    /// let list = Expr::array([Expr::value(1), Expr::field("n")]).build()?;
+    /// assert_eq!(list.sql(), "[$qb_0, n]");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    pub fn array<I>(items: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: IntoExpr,
+    {
+        Self::from_node(Node::Array(
+            items.into_iter().map(IntoExpr::into_expr).collect(),
+        ))
     }
 
     /// Reads the field `name` of the expression's value: `.name`, escaped
@@ -469,7 +553,42 @@ impl Expr {
                 Sealed::render(&**statement, writer)?;
                 writer.push_str(")");
             }
+            Node::Object(pairs) => Self::render_object(pairs, writer, clause)?,
+            Node::Array(items) => {
+                writer.push_str("[");
+                for (position, item) in items.iter().enumerate() {
+                    if position > 0 {
+                        writer.push_str(", ");
+                    }
+                    item.render(writer, clause)?;
+                }
+                writer.push_str("]");
+            }
         }
+        Ok(())
+    }
+
+    fn render_object(
+        pairs: &[(String, Self)], writer: &mut SqlWriter, clause: &'static str,
+    ) -> Result<(), QueryError> {
+        let mut keys = HashSet::with_capacity(pairs.len());
+        if let Some((key, _)) = pairs.iter().find(|(key, _)| !keys.insert(key.as_str())) {
+            return Err(QueryError::DuplicateKey { key: key.clone() });
+        }
+        if pairs.is_empty() {
+            writer.push_str("{}");
+            return Ok(());
+        }
+        writer.push_str("{ ");
+        for (position, (key, value)) in pairs.iter().enumerate() {
+            if position > 0 {
+                writer.push_str(", ");
+            }
+            writer.push_str(&object_key(key));
+            writer.push_str(": ");
+            value.render(writer, clause)?;
+        }
+        writer.push_str(" }");
         Ok(())
     }
 
@@ -691,8 +810,32 @@ impl fmt::Debug for Node {
             Self::Subquery(statement) => {
                 formatter.debug_tuple("Subquery").field(statement).finish()
             }
+            Self::Object(pairs) => formatter
+                .debug_map()
+                .entries(pairs.iter().map(|(key, value)| (key, value)))
+                .finish(),
+            Self::Array(items) => formatter.debug_list().entries(items).finish(),
         }
     }
+}
+
+/// An object key as SurrealQL reads it: bare when it is an identifier,
+/// keywords included, but `NaN` and `Infinity`, which the lexer reads as
+/// numbers; a single-quoted string otherwise.
+fn object_key(key: &str) -> String {
+    if is_identifier(key) && key != "NaN" && key != "Infinity" {
+        return key.to_string();
+    }
+    let mut quoted = String::with_capacity(key.len() + 2);
+    quoted.push('\'');
+    for character in key.chars() {
+        if matches!(character, '\'' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(character);
+    }
+    quoted.push('\'');
+    quoted
 }
 
 #[cfg(test)]
@@ -1565,5 +1708,139 @@ mod tests {
             assert!(!bare_in_relate(&expr), "{expr:?}");
             assert!(!bare_in_relate_inlined(&expr), "{expr:?}");
         }
+    }
+
+    #[test]
+    fn call_renders_the_name_with_empty_parentheses() {
+        assert_unbound(&Expr::call("time::now"), "time::now()");
+        assert_unbound(
+            &Expr::field("expires_at").gt(Expr::call("time::now")),
+            "expires_at > time::now()",
+        );
+    }
+
+    #[test]
+    fn call_checks_the_name_as_function_does() {
+        for name in ["", "time::", "a b", "1x", "time::now()"] {
+            assert_eq!(
+                built(&Expr::call(name)).unwrap_err(),
+                QueryError::InvalidFunctionName {
+                    name: name.to_string()
+                },
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn object_keys_render_bare_when_they_are_identifiers_and_quoted_otherwise() {
+        let cases = [
+            ("value", "value"),
+            ("select", "select"),
+            ("NONE", "NONE"),
+            ("_x1", "_x1"),
+            ("nan", "nan"),
+            ("NaN", "'NaN'"),
+            ("Infinity", "'Infinity'"),
+            ("a-b", "'a-b'"),
+            ("", "''"),
+            ("1a", "'1a'"),
+            ("it's", r"'it\'s'"),
+            (r"back\slash", r"'back\\slash'"),
+            ("é", "'é'"),
+        ];
+        for (key, expected) in cases {
+            assert_unbound(
+                &Expr::object([(key, Expr::inline(1))]),
+                &format!("{{ {expected}: 1 }}"),
+            );
+        }
+    }
+
+    #[test]
+    fn empty_object_and_array_render_without_spaces() {
+        assert_unbound(&Expr::object(Vec::<(&str, Expr)>::new()), "{}");
+        assert_unbound(&Expr::array(Vec::<Expr>::new()), "[]");
+    }
+
+    #[test]
+    fn object_and_array_values_bind_in_text_order_at_any_depth() {
+        let expr = Expr::object([
+            ("a", Expr::value(1)),
+            (
+                "b",
+                Expr::array([
+                    Expr::value(2),
+                    Expr::object([("c", Expr::value(3))]),
+                    Expr::array(Vec::<Expr>::new()),
+                ]),
+            ),
+            ("d", Expr::object(Vec::<(&str, Expr)>::new())),
+        ]);
+        let query = built(&expr).unwrap();
+        assert_eq!(
+            query.sql(),
+            "{ a: $qb_0, b: [$qb_1, { c: $qb_2 }, []], d: {} }"
+        );
+        assert_eq!(
+            query.variables(),
+            &variables(vec![
+                ("qb_0", 1.into_value()),
+                ("qb_1", 2.into_value()),
+                ("qb_2", 3.into_value()),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_same_key_twice_is_a_duplicate_key_at_any_depth() {
+        let duplicate = |key: &str| QueryError::DuplicateKey {
+            key: key.to_string(),
+        };
+        let flat = Expr::object([("a", 1), ("b", 2), ("a", 3)]);
+        assert_eq!(built(&flat).unwrap_err(), duplicate("a"));
+        let empty = Expr::object([("", 1), ("", 2)]);
+        assert_eq!(built(&empty).unwrap_err(), duplicate(""));
+        let nested = Expr::array([Expr::object([("x", 1), ("x", 2)])]);
+        assert_eq!(built(&nested).unwrap_err(), duplicate("x"));
+    }
+
+    #[test]
+    fn keys_that_differ_only_in_case_are_different_keys() {
+        assert_unbound(
+            &Expr::object([("a", Expr::inline(1)), ("A", Expr::inline(2))]),
+            "{ a: 1, A: 2 }",
+        );
+    }
+
+    #[test]
+    fn an_object_or_array_takes_a_path_without_parentheses() {
+        assert_unbound(
+            &Expr::object([("a", Expr::inline(1))]).part("a"),
+            "{ a: 1 }.a",
+        );
+        assert_unbound(&Expr::array([Expr::inline(1)]).index(0), "[1][0]");
+    }
+
+    #[test]
+    fn an_object_as_a_statement_renders_bare() {
+        let mut writer = SqlWriter::new();
+        Sealed::render(&Expr::object([("a", Expr::inline(1))]), &mut writer).unwrap();
+        assert_eq!(writer.finish().sql(), "{ a: 1 }");
+    }
+
+    #[test]
+    fn debug_shows_object_keys_and_redacts_their_bound_values() {
+        let debug = format!("{:?}", Expr::object([("secret", "hunter3")]));
+        assert!(debug.contains("secret"), "{debug}");
+        assert!(!debug.contains("hunter3"), "{debug}");
+        let debug = format!("{:?}", Expr::array(["hunter3"]));
+        assert!(!debug.contains("hunter3"), "{debug}");
+    }
+
+    #[test]
+    fn an_object_or_array_needs_parentheses_in_relate() {
+        assert!(!bare_in_relate(&Expr::object([("a", 1)])));
+        assert!(!bare_in_relate(&Expr::array([1])));
     }
 }
