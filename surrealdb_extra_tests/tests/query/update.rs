@@ -2,10 +2,10 @@ use std::time::Duration;
 
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
-use surrealdb_extra::query::{DataState, Expr, Query, Return, Selection, Target, Update};
+use surrealdb_extra::query::{DataState, Expr, Query, Return, Select, Selection, Target, Update};
 use surrealdb_extra::types::{Array, RecordId, RecordIdKeyRange, SurrealValue, Value, object};
 
-use crate::embedded_db::{TestResult, run};
+use crate::embedded_db::{TestResult, fetch, fresh, run, select_value};
 
 /// A fresh database with `person:1` to `person:60`, each with `n` equal
 /// to its key, `tags: ["a"]` and `name: "p<key>"`.
@@ -397,4 +397,166 @@ async fn a_nested_update_runs_as_a_value_impl() -> TestResult {
     let copied: Vec<Vec<String>> = execute(&db, update).await?.take(0)?;
     assert_eq!(copied, vec![vec!["Two".to_string()]]);
     Ok(())
+}
+
+/// Persons 1 to 3 (1 and 3 banned), posts 1 to 4 (authors 1, 2, 3, 1) and
+/// comments 1 to 5 (on posts 1, 2, 3, 4, 2).
+const BLOG_SEED: &str = "
+    CREATE person:1 SET banned = true;
+    CREATE person:2 SET banned = false;
+    CREATE person:3 SET banned = true;
+    CREATE post:1 SET author = person:1;
+    CREATE post:2 SET author = person:2;
+    CREATE post:3 SET author = person:3;
+    CREATE post:4 SET author = person:1;
+    CREATE comment:1 SET post = post:1;
+    CREATE comment:2 SET post = post:2;
+    CREATE comment:3 SET post = post:3;
+    CREATE comment:4 SET post = post:4;
+    CREATE comment:5 SET post = post:2;";
+
+#[test]
+fn an_update_where_with_a_subquery_two_deep_changes_only_the_comments_of_banned_authors() {
+    run(async {
+        let db = fresh().await?;
+        db.query(BLOG_SEED).await?.check()?;
+        let banned = Select::value(Expr::field("id"))
+            .from("person")
+            .condition(Expr::field("banned").eq(true));
+        let posts = Select::value(Expr::field("id"))
+            .from("post")
+            .condition(Expr::field("author").is_in(banned));
+        let query = Update::new("comment")
+            .set("hidden", true)
+            .condition(Expr::field("post").is_in(posts))
+            .returning(Return::value(Expr::field("id")))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "UPDATE `comment` SET hidden = $qb_0 WHERE `post` IN (SELECT VALUE id FROM `post` \
+             WHERE author IN (SELECT VALUE id FROM person WHERE banned = $qb_1)) \
+             RETURN VALUE id"
+        );
+        assert_eq!(query.variables().len(), 2);
+        assert_eq!(query.variables().get("qb_0"), Some(&true.into_value()));
+        assert_eq!(query.variables().get("qb_1"), Some(&true.into_value()));
+
+        let mut changed: Vec<RecordId> = fetch(&db, query).await?;
+        changed.sort();
+        let comment = |key: i64| RecordId::new("comment", key);
+        assert_eq!(changed, vec![comment(1), comment(3), comment(4)]);
+        let hidden: Vec<RecordId> = select_value(
+            &db,
+            "SELECT VALUE id FROM comment WHERE hidden = true ORDER BY id",
+        )
+        .await?;
+        assert_eq!(hidden, vec![comment(1), comment(3), comment(4)]);
+        let untouched: Vec<RecordId> = select_value(
+            &db,
+            "SELECT VALUE id FROM comment WHERE hidden IS NONE ORDER BY id",
+        )
+        .await?;
+        assert_eq!(untouched, vec![comment(2), comment(5)]);
+        Ok(())
+    });
+}
+
+/// Person 1 is young, 2 is banned and never seen, 3 is banned and seen, 4
+/// is active and never seen, 5 is young, banned and never seen.
+const STATUS_SEED: &str = "
+    CREATE person:1 SET name = 'ann', age = 10, status = 'active', last_seen = d'2026-01-01T00:00:00Z';
+    CREATE person:2 SET name = 'bob', age = 30, status = 'banned';
+    CREATE person:3 SET name = 'cid', age = 30, status = 'banned', last_seen = d'2026-01-01T00:00:00Z';
+    CREATE person:4 SET name = 'dan', age = 40, status = 'active';
+    CREATE person:5 SET name = 'eve', age = 15, status = 'banned';";
+
+fn no_arguments() -> Vec<Expr> {
+    Vec::new()
+}
+
+#[test]
+fn functions_in_set_and_where_with_or_over_and_change_exactly_the_matching_rows() {
+    run(async {
+        let db = fresh().await?;
+        db.query(STATUS_SEED).await?.check()?;
+        let query = Update::new("person")
+            .set("updated_at", Expr::function("time::now", no_arguments()))
+            .set(
+                "name",
+                Expr::function("string::uppercase", [Expr::field("name")]),
+            )
+            .condition(
+                Expr::field("age").lt(18_i64).or(Expr::field("status")
+                    .eq("banned")
+                    .and(Expr::field("last_seen").is_none())),
+            )
+            .returning(Return::value(Expr::field("id")))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "UPDATE person SET updated_at = time::now(), name = string::uppercase(name) \
+             WHERE age < $qb_0 OR status = $qb_1 AND last_seen IS NONE RETURN VALUE id"
+        );
+        assert_eq!(query.variables().len(), 2);
+        assert_eq!(query.variables().get("qb_0"), Some(&18_i64.into_value()));
+        assert_eq!(query.variables().get("qb_1"), Some(&"banned".into_value()));
+
+        let mut changed: Vec<RecordId> = fetch(&db, query).await?;
+        changed.sort();
+        assert_eq!(changed, vec![person(1), person(2), person(5)]);
+        let names: Vec<String> =
+            select_value(&db, "SELECT VALUE name FROM person ORDER BY id").await?;
+        assert_eq!(names, vec!["ANN", "BOB", "cid", "dan", "EVE"]);
+        let stamped: Vec<RecordId> = select_value(
+            &db,
+            "SELECT VALUE id FROM person WHERE updated_at IS NOT NONE AND updated_at <= time::now() ORDER BY id",
+        )
+        .await?;
+        assert_eq!(stamped, vec![person(1), person(2), person(5)]);
+        let unstamped: Vec<RecordId> = select_value(
+            &db,
+            "SELECT VALUE id FROM person WHERE updated_at IS NONE ORDER BY id",
+        )
+        .await?;
+        assert_eq!(unstamped, vec![person(3), person(4)]);
+        Ok(())
+    });
+}
+
+#[test]
+fn an_or_inside_an_and_renders_in_parentheses_and_changes_exactly_the_matching_rows() {
+    run(async {
+        let db = fresh().await?;
+        db.query(STATUS_SEED).await?.check()?;
+        let query = Update::new("person")
+            .set(
+                "name",
+                Expr::function("string::uppercase", [Expr::field("name")]),
+            )
+            .condition(
+                Expr::field("age")
+                    .lt(18_i64)
+                    .or(Expr::field("status").eq("banned"))
+                    .and(Expr::function("type::is_none", [Expr::field("last_seen")])),
+            )
+            .returning(Return::value(Expr::field("id")))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "UPDATE person SET name = string::uppercase(name) \
+             WHERE (age < $qb_0 OR status = $qb_1) AND type::is_none(last_seen) \
+             RETURN VALUE id"
+        );
+        assert_eq!(query.variables().len(), 2);
+        assert_eq!(query.variables().get("qb_0"), Some(&18_i64.into_value()));
+        assert_eq!(query.variables().get("qb_1"), Some(&"banned".into_value()));
+
+        let mut changed: Vec<RecordId> = fetch(&db, query).await?;
+        changed.sort();
+        assert_eq!(changed, vec![person(2), person(5)]);
+        let names: Vec<String> =
+            select_value(&db, "SELECT VALUE name FROM person ORDER BY id").await?;
+        assert_eq!(names, vec!["ann", "BOB", "cid", "dan", "EVE"]);
+        Ok(())
+    });
 }

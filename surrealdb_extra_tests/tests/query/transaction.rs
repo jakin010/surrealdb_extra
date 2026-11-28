@@ -4,7 +4,8 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb::types::{RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
-    Create, Expr, If, Let, OpenTransaction, Query, Raw, Select, Throw, Transaction, Update,
+    Block, Create, Delete, Expr, If, Let, OpenTransaction, Order, Query, Raw, Select, Throw,
+    Transaction, Update,
 };
 
 use crate::embedded_db::{TestError, fresh, run, select_value};
@@ -258,4 +259,217 @@ fn transaction_types_are_clone_send_and_sync_with_redacted_debug() {
     let debug = format!("{:?}", open.commit());
     assert!(debug.contains("<redacted>"), "{debug}");
     assert!(!debug.contains("hunter2"), "{debug}");
+}
+
+/// `account:a` with a balance of 100 and `account:b` with 0, and no transfer.
+async fn two_accounts() -> Result<Surreal<Db>, surrealdb::Error> {
+    let db = fresh().await?;
+    db.query(
+        "DEFINE TABLE transfer; CREATE account:a SET balance = 100; \
+         CREATE account:b SET balance = 0;",
+    )
+    .await?
+    .check()?;
+    Ok(db)
+}
+
+/// Moves `amount` from `account:a` to `account:b` and records the transfer,
+/// or throws when `account:a` holds less than `amount`.
+fn guarded_transfer(amount: i64) -> Transaction {
+    let from = RecordId::new("account", "a");
+    let to = RecordId::new("account", "b");
+    Transaction::begin()
+        .statement(Let::new("amount", amount))
+        .statement(Let::new(
+            "bal",
+            Select::value(Expr::field("balance")).from_only(from.clone()),
+        ))
+        .statement(
+            If::when(Expr::param("bal").lt(Expr::param("amount")))
+                .then(Throw::new("insufficient funds"))
+                .otherwise(
+                    Block::new()
+                        .statement(
+                            Update::new(from.clone())
+                                .set_subtract("balance", Expr::param("amount")),
+                        )
+                        .statement(
+                            Update::new(to.clone()).set_add("balance", Expr::param("amount")),
+                        )
+                        .statement(
+                            Create::new("transfer")
+                                .set("amount", Expr::param("amount"))
+                                .set("from", from)
+                                .set("to", to),
+                        ),
+                ),
+        )
+        .commit()
+}
+
+async fn balances(db: &Surreal<Db>) -> Result<(i64, i64), TestError> {
+    let a = select_value(db, "RETURN account:a.balance").await?;
+    let b = select_value(db, "RETURN account:b.balance").await?;
+    Ok((a, b))
+}
+
+#[test]
+fn a_guarded_transfer_renders_the_let_the_if_and_the_else_block() {
+    let query = guarded_transfer(30).build().unwrap();
+    assert_eq!(
+        query.sql(),
+        "BEGIN TRANSACTION; LET $amount = $qb_0; \
+         LET $bal = (SELECT VALUE balance FROM ONLY $qb_1); \
+         IF $bal < $amount { THROW $qb_2 } ELSE { \
+         UPDATE $qb_3 SET balance -= $amount; \
+         UPDATE $qb_4 SET balance += $amount; \
+         CREATE transfer SET amount = $amount, `from` = $qb_5, `to` = $qb_6 }; \
+         COMMIT TRANSACTION;"
+    );
+    let variables = query.variables();
+    assert_eq!(variables.len(), 7);
+    assert_eq!(variables.get("qb_0"), Some(&30_i64.into_value()));
+    for name in ["qb_1", "qb_3", "qb_5"] {
+        assert_eq!(
+            variables.get(name),
+            Some(&RecordId::new("account", "a").into_value()),
+            "{name}"
+        );
+    }
+    for name in ["qb_4", "qb_6"] {
+        assert_eq!(
+            variables.get(name),
+            Some(&RecordId::new("account", "b").into_value()),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        variables.get("qb_2"),
+        Some(&"insufficient funds".into_value())
+    );
+}
+
+#[test]
+fn a_guarded_transfer_with_enough_balance_moves_the_amount_and_records_it() {
+    run(async {
+        let db = two_accounts().await?;
+        let (count, errors) = errors_of(&db, guarded_transfer(30).build()?).await?;
+        assert_eq!(count, 5);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(balances(&db).await?, (70, 30));
+        let amounts: Vec<i64> = select_value(&db, "SELECT VALUE amount FROM transfer").await?;
+        assert_eq!(amounts, vec![30]);
+        let sources: Vec<RecordId> = select_value(&db, "SELECT VALUE from FROM transfer").await?;
+        assert_eq!(sources, vec![RecordId::new("account", "a")]);
+        let targets: Vec<RecordId> = select_value(&db, "SELECT VALUE to FROM transfer").await?;
+        assert_eq!(targets, vec![RecordId::new("account", "b")]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_guarded_transfer_without_enough_balance_throws_and_changes_nothing() {
+    run(async {
+        let db = two_accounts().await?;
+        let (count, errors) = errors_of(&db, guarded_transfer(150).build()?).await?;
+        assert_eq!(count, 5);
+        let thrown = errors.get(&3).ok_or("the IF succeeded")?;
+        assert!(thrown.contains("insufficient funds"), "{thrown}");
+        assert_eq!(balances(&db).await?, (100, 0));
+        let transfers: i64 = select_value(&db, "RETURN count(SELECT * FROM transfer)").await?;
+        assert_eq!(transfers, 0);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_filtered_ordered_limited_select_in_a_transaction_sees_its_own_write_at_result_two() {
+    run(async {
+        let query = Transaction::begin()
+            .statement(
+                Create::new(RecordId::new("person", "dan"))
+                    .set("name", "Dan")
+                    .set("age", 40),
+            )
+            .statement(
+                Select::value(Expr::field("name"))
+                    .from("person")
+                    .condition(Expr::field("age").gte(18))
+                    .order(Order::by("age").desc())
+                    .limit(2),
+            )
+            .commit()
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "BEGIN TRANSACTION; CREATE $qb_0 SET name = $qb_1, age = $qb_2; \
+             SELECT VALUE name FROM person WHERE age >= $qb_3 ORDER BY age DESC LIMIT 2; \
+             COMMIT TRANSACTION;"
+        );
+        assert_eq!(query.variables().len(), 4);
+        assert_eq!(query.variables().get("qb_3"), Some(&18_i64.into_value()));
+
+        let db = fresh().await?;
+        db.query(
+            "CREATE person:ann SET name = 'Ann', age = 30; \
+             CREATE person:bob SET name = 'Bob', age = 12; \
+             CREATE person:cat SET name = 'Cat', age = 25;",
+        )
+        .await?
+        .check()?;
+        let (sql, variables) = query.into_parts();
+        let mut response = db.query(sql).bind(variables).await?.check()?;
+        assert_eq!(response.num_statements(), 4);
+        let names: Vec<String> = response.take(2)?;
+        assert_eq!(names, vec!["Dan".to_owned(), "Ann".to_owned()]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_delete_in_the_taken_if_branch_of_a_transaction_removes_only_the_matching_rows() {
+    run(async {
+        let query = Transaction::begin()
+            .statement(Let::new("limit", 18))
+            .statement(
+                If::when(Expr::param("limit").gt(0_i64))
+                    .then(
+                        Delete::new("person")
+                            .condition(Expr::field("age").lt(Expr::param("limit"))),
+                    )
+                    .otherwise(Delete::new("person")),
+            )
+            .statement(
+                Select::value(Expr::field("name"))
+                    .from("person")
+                    .order(Order::by("name").asc()),
+            )
+            .commit()
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "BEGIN TRANSACTION; LET $limit = $qb_0; \
+             IF $limit > $qb_1 { DELETE person WHERE age < $limit } ELSE { DELETE person }; \
+             SELECT VALUE name FROM person ORDER BY name ASC; COMMIT TRANSACTION;"
+        );
+        assert_eq!(query.variables().len(), 2);
+        assert_eq!(query.variables().get("qb_0"), Some(&18_i64.into_value()));
+        assert_eq!(query.variables().get("qb_1"), Some(&0_i64.into_value()));
+
+        let db = fresh().await?;
+        db.query(
+            "CREATE person:ann SET name = 'Ann', age = 30; \
+             CREATE person:bob SET name = 'Bob', age = 12; \
+             CREATE person:cat SET name = 'Cat', age = 5;",
+        )
+        .await?
+        .check()?;
+        let (sql, variables) = query.into_parts();
+        let mut response = db.query(sql).bind(variables).await?.check()?;
+        let names: Vec<String> = response.take(3)?;
+        assert_eq!(names, vec!["Ann".to_owned()]);
+        let left: Vec<String> = select_value(&db, "SELECT VALUE name FROM person").await?;
+        assert_eq!(left, vec!["Ann".to_owned()]);
+        Ok(())
+    });
 }

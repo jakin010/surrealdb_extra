@@ -1,7 +1,37 @@
-use surrealdb::types::{Duration, SurrealValue, Value};
-use surrealdb_extra::query::{Batch, Expr, Query, QueryError, Raw, raw};
+use surrealdb::Surreal;
+use surrealdb::engine::local::Db;
+use surrealdb::types::{Duration, RecordId, SurrealValue, Value};
+use surrealdb_extra::query::{
+    Batch, Expr, Order, Query, QueryError, Raw, Select, Selection, Update, raw,
+};
+use surrealdb_extra::table::Table;
 
 use crate::embedded_db::{fetch, fresh, run, select_value};
+
+#[derive(Table)]
+#[table(name = "team")]
+struct Team;
+
+/// Articles created at known offsets before now, with `views`:
+/// `article:1` 10m ago (5), `article:2` 30m ago (50), `article:3` 2h ago (50),
+/// `article:4` 5m ago (100), `article:5` 1m ago (20).
+async fn articles() -> Result<Surreal<Db>, surrealdb::Error> {
+    let db = fresh().await?;
+    db.query(
+        "CREATE article:1 SET created = time::now() - 10m, views = 5;
+         CREATE article:2 SET created = time::now() - 30m, views = 50;
+         CREATE article:3 SET created = time::now() - 2h, views = 50;
+         CREATE article:4 SET created = time::now() - 5m, views = 100;
+         CREATE article:5 SET created = time::now() - 1m, views = 20;",
+    )
+    .await?
+    .check()?;
+    Ok(db)
+}
+
+fn article(key: i64) -> Value {
+    RecordId::new("article", key).into_value()
+}
 
 fn as_statement(fragment: Raw) -> Result<Query, QueryError> {
     Batch::new().statement(fragment).build()
@@ -170,6 +200,167 @@ fn expanded_fragments_run_on_the_database() {
         )
         .await?;
         assert!(longer);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_raw_time_window_with_a_typed_comparison_and_limit_returns_only_the_recent_rows() {
+    run(async {
+        let db = articles().await?;
+        let max_age = Duration::from_secs(60 * 60);
+        let query = Select::value(Expr::field("id"))
+            .from("article")
+            .condition(
+                Expr::field("created")
+                    .gt(raw!("time::now() - {max_age}"))
+                    .and(Expr::field("views").gte(10_i64)),
+            )
+            .order(Order::by("views").desc())
+            .limit(2)
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT VALUE id FROM article WHERE created > (time::now() - $max_age) \
+             AND views >= $qb_0 ORDER BY views DESC LIMIT 2"
+        );
+        assert_eq!(query.variables().len(), 2);
+        assert_eq!(
+            query.variables().get("max_age"),
+            Some(&Duration::from_secs(3600).into_value())
+        );
+        assert_eq!(query.variables().get("qb_0"), Some(&10_i64.into_value()));
+        let ids: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(ids, vec![article(4), article(2)]);
+        Ok(())
+    });
+}
+
+#[test]
+fn typed_and_raw_variables_number_together_without_clashing() {
+    run(async {
+        let db = articles().await?;
+        let max_age = Duration::from_secs(60 * 60);
+        let query = Select::value(Expr::field("id"))
+            .from("article")
+            .condition(
+                Expr::field("views")
+                    .gte(10_i64)
+                    .and(Expr::field("created").gt(raw!("time::now() - {max_age}")))
+                    .and(Expr::field("views").lt(raw!("{cap} * 2", cap = 50_i64)))
+                    .and(Expr::field("views").ne(20_i64)),
+            )
+            .order(Order::by("views").desc())
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT VALUE id FROM article WHERE views >= $qb_0 \
+             AND created > (time::now() - $max_age) AND views < ($cap * 2) \
+             AND views != $qb_1 ORDER BY views DESC"
+        );
+        assert_eq!(query.variables().len(), 4);
+        assert_eq!(query.variables().get("qb_0"), Some(&10_i64.into_value()));
+        assert_eq!(
+            query.variables().get("max_age"),
+            Some(&Duration::from_secs(3600).into_value())
+        );
+        assert_eq!(query.variables().get("cap"), Some(&50_i64.into_value()));
+        assert_eq!(query.variables().get("qb_1"), Some(&20_i64.into_value()));
+        let ids: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(ids, vec![article(2)]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_raw_set_value_in_update_is_computed_per_record() {
+    run(async {
+        let db = articles().await?;
+        let query = Update::new("article")
+            .set("score", raw!("views * {factor}", factor = 2_i64))
+            .condition(Expr::field("views").gte(50_i64))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "UPDATE article SET score = views * $factor WHERE views >= $qb_0"
+        );
+        assert_eq!(query.variables().len(), 2);
+        assert_eq!(query.variables().get("factor"), Some(&2_i64.into_value()));
+        assert_eq!(query.variables().get("qb_0"), Some(&50_i64.into_value()));
+        let updated: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(updated.len(), 3);
+        let scores: Vec<Value> =
+            select_value(&db, "SELECT VALUE [id, score] FROM article ORDER BY id").await?;
+        let expected: Vec<Value> = select_value(
+            &db,
+            "RETURN [[article:1, NONE], [article:2, 100], [article:3, 100], [article:4, 200], [article:5, NONE]]",
+        )
+        .await?;
+        assert_eq!(scores, expected);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_raw_selection_with_an_alias_returns_the_computed_field_under_the_alias() {
+    run(async {
+        let db = articles().await?;
+        let query = Select::fields([
+            Selection::field("id"),
+            Selection::expr(raw!("views * {factor}", factor = 3_i64)).alias("tripled"),
+        ])
+        .from("article")
+        .condition(Expr::field("views").lt(50_i64))
+        .order(Order::by("id"))
+        .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT id, views * $factor AS tripled FROM article WHERE views < $qb_0 ORDER BY id"
+        );
+        assert_eq!(query.variables().len(), 2);
+        assert_eq!(query.variables().get("factor"), Some(&3_i64.into_value()));
+        assert_eq!(query.variables().get("qb_0"), Some(&50_i64.into_value()));
+        let rows: Vec<Value> = fetch(&db, query).await?;
+        let expected: Vec<Value> = select_value(
+            &db,
+            "RETURN [{ id: article:1, tripled: 15 }, { id: article:5, tripled: 60 }]",
+        )
+        .await?;
+        assert_eq!(rows, expected);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_table_shortcut_as_an_in_subquery_matches_its_records() {
+    run(async {
+        let db = fresh().await?;
+        db.query(
+            "CREATE team:red SET active = true;
+             CREATE team:blue SET active = false;
+             CREATE team:green SET active = true;
+             CREATE member:1 SET name = 'ann', team = team:red;
+             CREATE member:2 SET name = 'bob', team = team:blue;
+             CREATE member:3 SET name = 'cid', team = team:green;
+             CREATE member:4 SET name = 'dee', team = team:gone;",
+        )
+        .await?
+        .check()?;
+        let active_teams = Team::select(["id"]).condition(Expr::field("active").eq(true));
+        let query = Select::value(Expr::field("name"))
+            .from("member")
+            .condition(Expr::field("team").is_in(Expr::subquery(active_teams).part("id")))
+            .order(Order::by("name"))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT VALUE name FROM member \
+             WHERE team IN (SELECT id FROM team WHERE active = $qb_0).id ORDER BY name"
+        );
+        assert_eq!(query.variables().len(), 1);
+        assert_eq!(query.variables().get("qb_0"), Some(&true.into_value()));
+        let names: Vec<String> = fetch(&db, query).await?;
+        assert_eq!(names, ["ann", "cid"]);
         Ok(())
     });
 }

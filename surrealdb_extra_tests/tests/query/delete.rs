@@ -2,10 +2,10 @@ use std::time::Duration;
 
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
-use surrealdb::types::{RecordId, SurrealValue, Value};
-use surrealdb_extra::query::{Delete, Expr, Query, Return, Selection, Target};
+use surrealdb::types::{RecordId, RecordIdKeyRange, SurrealValue, Value};
+use surrealdb_extra::query::{Delete, Expr, Query, Return, Select, Selection, Target};
 
-use crate::embedded_db::run;
+use crate::embedded_db::{fetch, fresh, run, select_value};
 
 async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
     let db = Surreal::new::<Mem>(()).await?;
@@ -308,4 +308,135 @@ fn a_cloned_delete_builds_equal_queries_and_debug_hides_values() {
 fn delete_is_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<Delete>();
+}
+
+#[test]
+fn a_delete_where_with_a_subquery_two_deep_removes_only_the_comments_of_banned_authors() {
+    run(async {
+        let db = fresh().await?;
+        db.query(
+            "CREATE person:1 SET banned = true;
+             CREATE person:2 SET banned = false;
+             CREATE person:3 SET banned = true;
+             CREATE post:1 SET author = person:1;
+             CREATE post:2 SET author = person:2;
+             CREATE post:3 SET author = person:3;
+             CREATE post:4 SET author = person:1;
+             CREATE comment:1 SET post = post:1;
+             CREATE comment:2 SET post = post:2;
+             CREATE comment:3 SET post = post:3;
+             CREATE comment:4 SET post = post:4;
+             CREATE comment:5 SET post = post:2;",
+        )
+        .await?
+        .check()?;
+        let banned = Select::value(Expr::field("id"))
+            .from("person")
+            .condition(Expr::field("banned").eq(true));
+        let posts = Select::value(Expr::field("id"))
+            .from("post")
+            .condition(Expr::field("author").is_in(banned));
+        let query = Delete::new("comment")
+            .condition(Expr::field("post").is_in(posts))
+            .returning(Return::Before)
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "DELETE `comment` WHERE `post` IN (SELECT VALUE id FROM `post` \
+             WHERE author IN (SELECT VALUE id FROM person WHERE banned = $qb_0)) \
+             RETURN BEFORE"
+        );
+        assert_eq!(query.variables().len(), 1);
+        assert_eq!(query.variables().get("qb_0"), Some(&true.into_value()));
+
+        let comment = |key: i64| RecordId::new("comment", key);
+        let deleted: Vec<Value> = fetch(&db, query).await?;
+        let mut deleted = ids_of(deleted);
+        deleted.sort();
+        assert_eq!(
+            deleted,
+            vec![
+                comment(1).into_value(),
+                comment(3).into_value(),
+                comment(4).into_value()
+            ]
+        );
+        let remaining: Vec<RecordId> =
+            select_value(&db, "SELECT VALUE id FROM comment ORDER BY id").await?;
+        assert_eq!(remaining, vec![comment(2), comment(5)]);
+        let posts: Vec<RecordId> =
+            select_value(&db, "SELECT VALUE id FROM post ORDER BY id").await?;
+        assert_eq!(posts.len(), 4);
+        let people: Vec<RecordId> =
+            select_value(&db, "SELECT VALUE id FROM person ORDER BY id").await?;
+        assert_eq!(people, vec![person(1), person(2), person(3)]);
+        Ok(())
+    });
+}
+
+fn ids_of(rows: Vec<Value>) -> Vec<Value> {
+    rows.into_iter()
+        .map(|row| match row {
+            Value::Object(object) => object.get("id").cloned().unwrap_or(Value::None),
+            other => other,
+        })
+        .collect()
+}
+
+#[test]
+fn a_delete_over_a_record_id_range_keeps_the_records_outside_it() {
+    run(async {
+        let db = fresh().await?;
+        db.query("FOR $key IN 1..=6 { CREATE type::record('person', $key) SET n = $key };")
+            .await?
+            .check()?;
+        let range = RecordId::new("person", RecordIdKeyRange::from(2..5));
+        let query = Delete::new(range.clone())
+            .returning(Return::Before)
+            .build()?;
+        assert_eq!(query.sql(), "DELETE $qb_0 RETURN BEFORE");
+        assert_eq!(query.variables().len(), 1);
+        assert_eq!(query.variables().get("qb_0"), Some(&range.into_value()));
+
+        let deleted: Vec<Value> = fetch(&db, query).await?;
+        let mut deleted = ids_of(deleted);
+        deleted.sort();
+        assert_eq!(
+            deleted,
+            vec![
+                person(2).into_value(),
+                person(3).into_value(),
+                person(4).into_value()
+            ]
+        );
+        let remaining: Vec<RecordId> =
+            select_value(&db, "SELECT VALUE id FROM person ORDER BY id").await?;
+        assert_eq!(remaining, vec![person(1), person(5), person(6)]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_delete_over_an_inclusive_record_id_range_with_a_condition_keeps_the_others() {
+    run(async {
+        let db = fresh().await?;
+        db.query("FOR $key IN 1..=6 { CREATE type::record('person', $key) SET n = $key };")
+            .await?
+            .check()?;
+        let range = RecordId::new("person", RecordIdKeyRange::from(2..=5));
+        let query = Delete::new(range.clone())
+            .condition(Expr::field("n").ne(3_i64))
+            .build()?;
+        assert_eq!(query.sql(), "DELETE $qb_0 WHERE n != $qb_1");
+        assert_eq!(query.variables().len(), 2);
+        assert_eq!(query.variables().get("qb_0"), Some(&range.into_value()));
+        assert_eq!(query.variables().get("qb_1"), Some(&3_i64.into_value()));
+
+        let returned: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(returned, Vec::<Value>::new());
+        let remaining: Vec<RecordId> =
+            select_value(&db, "SELECT VALUE id FROM person ORDER BY id").await?;
+        assert_eq!(remaining, vec![person(1), person(3), person(6)]);
+        Ok(())
+    });
 }

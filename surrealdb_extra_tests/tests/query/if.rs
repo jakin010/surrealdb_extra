@@ -341,3 +341,115 @@ fn debug_of_every_if_type_redacts_bound_values() {
         assert!(!debug.contains("hunter"), "{debug}");
     }
 }
+
+/// The value of the query's only statement, with `$e` bound by the SDK.
+async fn run_with_email(db: &Surreal<Db>, query: Query, email: &str) -> Result<Value, TestError> {
+    let (sql, variables) = query.into_parts();
+    let value: Value = db
+        .query(sql)
+        .bind(variables)
+        .bind(("e", email.to_string()))
+        .await?
+        .check()?
+        .take(0)?;
+    Ok(value)
+}
+
+fn sign_up() -> IfElse {
+    let taken = Select::all()
+        .from("person")
+        .condition(Expr::field("email").eq(Expr::param("e")));
+    If::when(Expr::function("count", [Expr::subquery(taken)]).gt(0))
+        .then(Throw::new("taken"))
+        .otherwise(Create::new("person").set("email", Expr::param("e")))
+}
+
+#[test]
+fn an_if_whose_condition_counts_a_subquery_renders_it_in_parentheses() {
+    let query = sign_up().build().unwrap();
+    assert_eq!(
+        query.sql(),
+        "IF count((SELECT * FROM person WHERE email = $e)) > $qb_0 { THROW $qb_1 } \
+         ELSE { CREATE person SET email = $e }"
+    );
+    assert_variables(&query, &[0_i64.into_value(), "taken".into_value()]);
+}
+
+#[test]
+fn an_if_whose_condition_counts_a_subquery_creates_a_new_email_and_throws_on_a_taken_one() {
+    run(async {
+        let db = fresh().await?;
+        db.query("CREATE person:taken SET email = 'taken@example.com'")
+            .await?
+            .check()?;
+
+        let created = run_with_email(&db, sign_up().build()?, "new@example.com").await?;
+        let emails: Vec<String> = db
+            .query("$created.email")
+            .bind(("created", created))
+            .await?
+            .check()?
+            .take(0)?;
+        assert_eq!(emails, vec!["new@example.com".to_string()]);
+
+        let error = run_with_email(&db, sign_up().build()?, "taken@example.com")
+            .await
+            .err()
+            .ok_or("a taken email didn't throw")?
+            .to_string();
+        assert!(error.contains("An error occurred: taken"), "{error}");
+
+        let emails: Vec<String> =
+            select_value(&db, "SELECT VALUE email FROM person ORDER BY email").await?;
+        assert_eq!(
+            emails,
+            vec![
+                "new@example.com".to_string(),
+                "taken@example.com".to_string()
+            ]
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn a_throw_message_built_with_string_concat_reaches_the_error() {
+    run(async {
+        let message = Expr::function(
+            "string::concat",
+            [
+                Expr::value("email "),
+                Expr::param("e"),
+                Expr::value(" is taken"),
+            ],
+        );
+        let query = If::when(Expr::param("e").eq("taken@example.com"))
+            .then(Throw::new(message))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "IF $e = $qb_0 { THROW string::concat($qb_1, $e, $qb_2) }"
+        );
+        assert_variables(
+            &query,
+            &[
+                "taken@example.com".into_value(),
+                "email ".into_value(),
+                " is taken".into_value(),
+            ],
+        );
+        let db = fresh().await?;
+        let free = run_with_email(&db, query.clone(), "free@example.com").await?;
+        assert_eq!(free, Value::None);
+        let error = run_with_email(&db, query, "taken@example.com")
+            .await
+            .err()
+            .ok_or("a taken email didn't throw")?
+            .to_string();
+        assert!(
+            error.contains("An error occurred: email taken@example.com is taken"),
+            "{error}"
+        );
+        Ok(())
+    });
+}

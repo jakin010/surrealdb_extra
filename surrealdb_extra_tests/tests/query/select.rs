@@ -5,7 +5,7 @@ use surrealdb::engine::local::{Db, Mem};
 use surrealdb::types::{Datetime, RecordId, RecordIdKeyRange, Value};
 use surrealdb_extra::query::{Expr, Field, Group, Order, Query, Select, Selection};
 
-use crate::embedded_db::run;
+use crate::embedded_db::{TestError, fetch, fresh, run};
 
 /// 25 adults tagged `vip` (`p01`..`p25`, spending 2..26), a minor tagged
 /// `vip`, an adult without the tag, and an empty table `user-archive`.
@@ -415,6 +415,356 @@ fn a_nested_select_runs_as_a_condition_and_as_a_target() {
              WHERE id IN (SELECT VALUE friends FROM ONLY $qb_1 WHERE age >= $qb_2)"
         );
         assert_eq!(rows(execute(&db, query).await?), vec![text("p01")]);
+        Ok(())
+    });
+}
+
+fn assert_variables(query: &Query, expected: &[Value]) {
+    assert_eq!(query.variables().len(), expected.len(), "{}", query.sql());
+    for (number, value) in expected.iter().enumerate() {
+        assert_eq!(
+            query.variables().get(&format!("qb_{number}")),
+            Some(value),
+            "qb_{number} in {}",
+            query.sql()
+        );
+    }
+}
+
+fn field_of(row: &Value, name: &str) -> Value {
+    match row {
+        Value::Object(object) => object.get(name).cloned().unwrap_or(Value::None),
+        other => panic!("expected an object, got {other:?}"),
+    }
+}
+
+fn sorted(value: Value) -> Vec<Value> {
+    let mut values = rows(value);
+    values.sort();
+    values
+}
+
+/// `alice` likes `bob` and `carol`, `bob` likes `carol`, `carol` likes no one.
+async fn liking() -> Result<Surreal<Db>, TestError> {
+    let db = fresh().await?;
+    db.query(
+        "CREATE person:alice SET name = 'alice';
+         CREATE person:bob SET name = 'bob';
+         CREATE person:carol SET name = 'carol';
+         RELATE person:alice->likes->person:bob;
+         RELATE person:alice->likes->person:carol;
+         RELATE person:bob->likes->person:carol;",
+    )
+    .await?
+    .check()?;
+    Ok(db)
+}
+
+/// Adults `ann` (friend `ben`), `ben` (friends `ann`, `cat`), `dan` (no
+/// friends) and `eve` (friend `dan`), and the minor `cat` (friend `ann`).
+async fn friends() -> Result<Surreal<Db>, TestError> {
+    let db = fresh().await?;
+    db.query(
+        "CREATE person:ann SET name = 'ann', age = 30, friends = [person:ben];
+         CREATE person:ben SET name = 'ben', age = 25, friends = [person:ann, person:cat];
+         CREATE person:cat SET name = 'cat', age = 17, friends = [person:ann];
+         CREATE person:dan SET name = 'dan', age = 40, friends = [];
+         CREATE person:eve SET name = 'eve', age = 22, friends = [person:dan];",
+    )
+    .await?
+    .check()?;
+    Ok(db)
+}
+
+fn named(key: &str) -> RecordId {
+    RecordId::new("person", key)
+}
+
+fn link(key: &str) -> Value {
+    Value::from_t(named(key))
+}
+
+#[test]
+fn a_graph_path_selects_and_filters_each_rows_liked_people() {
+    run(async {
+        let db = liking().await?;
+        let query = Select::fields([
+            Selection::field("name"),
+            Selection::field(
+                Field::graph()
+                    .outgoing("likes")
+                    .outgoing("person")
+                    .part("name"),
+            )
+            .alias("liked"),
+        ])
+        .from("person")
+        .condition(Expr::function("count", [Expr::field(Field::graph().outgoing("likes"))]).gt(0))
+        .order(Order::by("name").asc())
+        .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT name, ->likes->person.name AS liked FROM person \
+             WHERE count(->likes) > $qb_0 ORDER BY name ASC"
+        );
+        assert_variables(&query, &[int(0)]);
+        let result: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(result.len(), 2, "{result:?}");
+        assert_eq!(field_of(&result[0], "name"), text("alice"));
+        assert_eq!(
+            sorted(field_of(&result[0], "liked")),
+            vec![text("bob"), text("carol")]
+        );
+        assert_eq!(field_of(&result[1], "name"), text("bob"));
+        assert_eq!(sorted(field_of(&result[1], "liked")), vec![text("carol")]);
+        Ok(())
+    });
+}
+
+#[test]
+fn an_incoming_graph_path_in_the_condition_finds_who_a_person_likes() {
+    run(async {
+        let db = liking().await?;
+        let query = Select::value(Field::new("name"))
+            .from("person")
+            .condition(
+                Expr::field(Field::graph().incoming("likes").incoming("person"))
+                    .contains(named("alice")),
+            )
+            .order(Order::by("name").asc())
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT VALUE name FROM person WHERE <-likes<-person CONTAINS $qb_0 \
+             ORDER BY name ASC"
+        );
+        assert_variables(&query, &[link("alice")]);
+        let names: Vec<String> = fetch(&db, query).await?;
+        assert_eq!(names, vec!["bob".to_string(), "carol".to_string()]);
+        Ok(())
+    });
+}
+
+#[test]
+fn fetch_on_a_filtered_sorted_paged_list_returns_the_friends_as_full_records() {
+    run(async {
+        let db = friends().await?;
+        let query = Select::fields(["name", "friends"])
+            .from("person")
+            .condition(Expr::field("age").gte(18))
+            .order(Order::by("name").asc())
+            .limit(3)
+            .fetch(["friends"])
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT name, friends FROM person WHERE age >= $qb_0 ORDER BY name ASC \
+             LIMIT 3 FETCH friends"
+        );
+        assert_variables(&query, &[int(18)]);
+        let ann = object(&[
+            ("age", int(30)),
+            ("friends", Value::from_t(vec![named("ben")])),
+            ("id", link("ann")),
+            ("name", text("ann")),
+        ]);
+        let ben = object(&[
+            ("age", int(25)),
+            ("friends", Value::from_t(vec![named("ann"), named("cat")])),
+            ("id", link("ben")),
+            ("name", text("ben")),
+        ]);
+        let cat = object(&[
+            ("age", int(17)),
+            ("friends", Value::from_t(vec![named("ann")])),
+            ("id", link("cat")),
+            ("name", text("cat")),
+        ]);
+        let result: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(
+            result,
+            vec![
+                object(&[("friends", Value::from_t(vec![ben])), ("name", text("ann"))]),
+                object(&[
+                    ("friends", Value::from_t(vec![ann, cat])),
+                    ("name", text("ben")),
+                ]),
+                object(&[
+                    ("friends", Value::from_t(Vec::<Value>::new())),
+                    ("name", text("dan")),
+                ]),
+            ]
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn a_field_read_through_a_record_link_returns_the_linked_records_values() {
+    run(async {
+        let db = friends().await?;
+        let query = Select::fields([
+            Selection::field("name"),
+            Selection::field("friends.name").alias("friend_names"),
+        ])
+        .from([named("ben"), named("eve")])
+        .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT name, friends.name AS friend_names FROM $qb_0, $qb_1"
+        );
+        assert_variables(&query, &[link("ben"), link("eve")]);
+        let result: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(
+            result,
+            vec![
+                object(&[
+                    (
+                        "friend_names",
+                        Value::from_t(vec![text("ann"), text("cat")])
+                    ),
+                    ("name", text("ben")),
+                ]),
+                object(&[
+                    ("friend_names", Value::from_t(vec![text("dan")])),
+                    ("name", text("eve")),
+                ]),
+            ]
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn a_correlated_subquery_on_parent_returns_each_rows_own_orders() {
+    run(async {
+        let db = fresh().await?;
+        db.query(
+            "CREATE person:1 SET name = 'a';
+             CREATE person:2 SET name = 'b';
+             CREATE person:3 SET name = 'c';
+             CREATE order:1 SET customer = person:1, total = 10;
+             CREATE order:2 SET customer = person:1, total = 5;
+             CREATE order:3 SET customer = person:2, total = 7;",
+        )
+        .await?
+        .check()?;
+        let orders = Select::value(Field::new("total"))
+            .from("order")
+            .condition(Expr::field("customer").eq(Expr::param("parent").part("id")))
+            .order(Order::by("total").asc());
+        let query = Select::fields([
+            Selection::field("name"),
+            Selection::expr(orders).alias("orders"),
+        ])
+        .from("person")
+        .order(Order::by("name").asc())
+        .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT name, (SELECT VALUE total FROM `order` WHERE customer = $parent.id \
+             ORDER BY total ASC) AS orders FROM person ORDER BY name ASC"
+        );
+        assert!(query.variables().is_empty());
+        let result: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(
+            result,
+            vec![
+                object(&[
+                    ("name", text("a")),
+                    ("orders", Value::from_t(vec![int(5), int(10)])),
+                ]),
+                object(&[("name", text("b")), ("orders", Value::from_t(vec![int(7)]))]),
+                object(&[
+                    ("name", text("c")),
+                    ("orders", Value::from_t(Vec::<Value>::new())),
+                ]),
+            ]
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn group_by_two_fields_counts_and_takes_the_maximum_ordered_by_the_count() {
+    run(async {
+        let db = fresh().await?;
+        db.query(
+            "CREATE sale SET country = 'uk', city = 'leeds', amount = 4;
+             CREATE sale SET country = 'uk', city = 'london', amount = 3;
+             CREATE sale SET country = 'uk', city = 'london', amount = 9;
+             CREATE sale SET country = 'uk', city = 'london', amount = 1;
+             CREATE sale SET country = 'fr', city = 'paris', amount = 2;
+             CREATE sale SET country = 'fr', city = 'paris', amount = 8;",
+        )
+        .await?
+        .check()?;
+        let query = Select::fields([
+            Selection::field("country"),
+            Selection::field("city"),
+            Selection::expr(Expr::function("count", Vec::<Expr>::new())).alias("sales"),
+            Selection::expr(Expr::function("math::max", [Expr::field("amount")])).alias("top"),
+        ])
+        .from("sale")
+        .group(Group::by(["country", "city"]))
+        .order(Order::by("sales").desc())
+        .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT country, city, count() AS sales, math::max(amount) AS top FROM sale \
+             GROUP BY country, city ORDER BY sales DESC"
+        );
+        assert!(query.variables().is_empty());
+        let result: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(
+            result,
+            vec![
+                object(&[
+                    ("city", text("london")),
+                    ("country", text("uk")),
+                    ("sales", int(3)),
+                    ("top", int(9)),
+                ]),
+                object(&[
+                    ("city", text("paris")),
+                    ("country", text("fr")),
+                    ("sales", int(2)),
+                    ("top", int(8)),
+                ]),
+                object(&[
+                    ("city", text("leeds")),
+                    ("country", text("uk")),
+                    ("sales", int(1)),
+                    ("top", int(4)),
+                ]),
+            ]
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn omit_of_a_nested_field_leaves_the_rest_of_the_object() {
+    run(async {
+        let db = fresh().await?;
+        db.query("CREATE person:1 SET name = 'a', address = { city: 'leeds', zip: 'LS1' };")
+            .await?
+            .check()?;
+        let query = Select::all()
+            .from(person(1))
+            .omit(["address.zip"])
+            .build()?;
+        assert_eq!(query.sql(), "SELECT * OMIT address.zip FROM $qb_0");
+        assert_variables(&query, &[Value::from_t(person(1))]);
+        let result: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(
+            result,
+            vec![object(&[
+                ("address", object(&[("city", text("leeds"))])),
+                ("id", Value::from_t(person(1))),
+                ("name", text("a")),
+            ])]
+        );
         Ok(())
     });
 }

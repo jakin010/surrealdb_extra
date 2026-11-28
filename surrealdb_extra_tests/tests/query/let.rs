@@ -1,9 +1,11 @@
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb::types::{Kind, RecordId, SurrealValue, Value};
-use surrealdb_extra::query::{Create, Expr, Let, Query, QueryError, Raw, Select};
+use surrealdb_extra::query::{
+    Batch, Create, Expr, Let, Order, Query, QueryError, Raw, Select, Update,
+};
 
-use crate::embedded_db::{TestError, fresh, run};
+use crate::embedded_db::{TestError, fresh, run, select_value};
 
 /// Runs the `LET` and then `RETURN $name` in the same query, where the
 /// variable lives, and gives back what it holds.
@@ -183,4 +185,130 @@ fn let_is_clone_send_and_sync_and_its_debug_redacts_bound_values() {
         statement.clone().build().unwrap(),
         statement.build().unwrap()
     );
+}
+
+/// Sends the query with its variables and gives back result `index` of the
+/// response, read through `$rows.<part>` so each row's part comes back in
+/// order.
+async fn part_of_result<T: SurrealValue>(
+    db: &Surreal<Db>, query: Query, index: usize, part: &str,
+) -> Result<T, TestError> {
+    let (sql, variables) = query.into_parts();
+    let rows: Value = db.query(sql).bind(variables).await?.check()?.take(index)?;
+    let value: Value = db
+        .query(format!("$rows.{part}"))
+        .bind(("rows", rows))
+        .await?
+        .check()?
+        .take(0)?;
+    Ok(T::from_value(value)?)
+}
+
+fn vip_posts_newest_first() -> Batch {
+    Batch::new()
+        .statement(Let::new(
+            "ids",
+            Select::value(Expr::field("id"))
+                .from("person")
+                .condition(Expr::field("vip").eq(true)),
+        ))
+        .statement(
+            Select::all()
+                .from("post")
+                .condition(Expr::field("author").is_in(Expr::param("ids")))
+                .order(Order::by("created").desc())
+                .limit(5),
+        )
+}
+
+#[test]
+fn a_let_holding_a_select_renders_in_parentheses_and_a_later_where_reads_it() {
+    let query = vip_posts_newest_first().build().unwrap();
+    assert_eq!(
+        query.sql(),
+        "LET $ids = (SELECT VALUE id FROM person WHERE vip = $qb_0); \
+         SELECT * FROM `post` WHERE author IN $ids ORDER BY created DESC LIMIT 5;"
+    );
+    assert_eq!(query.variables().len(), 1);
+    assert_eq!(query.variables().get("qb_0"), Some(&true.into_value()));
+}
+
+#[test]
+fn a_let_holding_a_select_limits_a_later_select_to_the_newest_posts_of_its_ids() {
+    run(async {
+        let db = fresh().await?;
+        db.query(
+            "CREATE person:a SET vip = true;
+             CREATE person:b SET vip = false;
+             CREATE person:c SET vip = true;
+             FOR $n IN 1..=4 { CREATE type::record('post', 'a' + <string>$n) SET author = person:a, created = $n * 10 };
+             FOR $n IN 1..=3 { CREATE type::record('post', 'c' + <string>$n) SET author = person:c, created = $n * 10 + 5 };
+             CREATE post:b1 SET author = person:b, created = 100;",
+        )
+        .await?
+        .check()?;
+        let query = vip_posts_newest_first().build()?;
+        let ids: Vec<RecordId> = part_of_result(&db, query.clone(), 1, "id").await?;
+        assert_eq!(
+            ids,
+            ["a4", "c3", "a3", "c2", "a2"]
+                .map(|key| RecordId::new("post", key))
+                .to_vec()
+        );
+        let created: Vec<i64> = part_of_result(&db, query.clone(), 1, "created").await?;
+        assert_eq!(created, vec![40, 35, 30, 25, 20]);
+        let authors: Vec<RecordId> = part_of_result(&db, query, 1, "author").await?;
+        assert_eq!(
+            authors,
+            ["a", "c", "a", "c", "a"]
+                .map(|key| RecordId::new("person", key))
+                .to_vec()
+        );
+        Ok(())
+    });
+}
+
+fn mark_regulars_vip_then_list_them() -> Batch {
+    Batch::new()
+        .statement(Let::new(
+            "promoted",
+            Update::new("person")
+                .set("vip", true)
+                .condition(Expr::field("vip").eq(false)),
+        ))
+        .statement(Select::value(Expr::field("id")).from(Expr::param("promoted")))
+}
+
+#[test]
+fn a_let_holding_an_update_holds_the_updated_rows_for_a_later_select() {
+    run(async {
+        let db = fresh().await?;
+        db.query(
+            "CREATE person:a SET vip = true;
+             CREATE person:b SET vip = false;
+             CREATE person:c SET vip = false;",
+        )
+        .await?
+        .check()?;
+        let query = mark_regulars_vip_then_list_them().build()?;
+        assert_eq!(
+            query.sql(),
+            "LET $promoted = (UPDATE person SET vip = $qb_0 WHERE vip = $qb_1); \
+             SELECT VALUE id FROM $promoted;"
+        );
+        assert_eq!(query.variables().len(), 2);
+        assert_eq!(query.variables().get("qb_0"), Some(&true.into_value()));
+        assert_eq!(query.variables().get("qb_1"), Some(&false.into_value()));
+
+        let (sql, variables) = query.into_parts();
+        let mut promoted: Vec<RecordId> = db.query(sql).bind(variables).await?.check()?.take(1)?;
+        promoted.sort_by_key(|id| format!("{id:?}"));
+        assert_eq!(
+            promoted,
+            vec![RecordId::new("person", "b"), RecordId::new("person", "c")]
+        );
+        let vips: Vec<bool> = select_value(&db, "SELECT VALUE vip FROM person ORDER BY id").await?;
+        assert_eq!(vips, vec![true, true, true]);
+        Ok(())
+    });
 }
