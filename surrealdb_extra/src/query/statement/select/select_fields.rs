@@ -24,7 +24,8 @@ impl SelectFields {
 
     /// Reads from one target or a list of them: `FROM a, b`.
     ///
-    /// An empty list makes `build` fail with [`QueryError::EmptyList`].
+    /// An empty list makes `build` fail with
+    /// [`QueryError::EmptyList`](crate::query::QueryError::EmptyList).
     #[must_use]
     pub fn from(self, targets: impl IntoTargets) -> Select {
         Select::new(self.projection, false, targets.into_targets())
