@@ -1,0 +1,17 @@
+error[E0599]: no method named `build` found for struct `LiveFields` in the current scope
+ --> tests/ui/fail/query/live_without_from.rs:4:25
+  |
+4 |     let _ = Live::all().build();
+  |                         ^^^^^ method not found in `LiveFields`
+
+error[E0599]: no method named `condition` found for struct `LiveFields` in the current scope
+ --> tests/ui/fail/query/live_without_from.rs:5:26
+  |
+5 |     let _ = Live::diff().condition(Expr::field("age").gte(18));
+  |                          ^^^^^^^^^ method not found in `LiveFields`
+
+error[E0599]: no method named `fetch` found for struct `LiveFields` in the current scope
+ --> tests/ui/fail/query/live_without_from.rs:6:33
+  |
+6 |     let _ = Live::value("name").fetch(["friend"]);
+  |                                 ^^^^^ method not found in `LiveFields`

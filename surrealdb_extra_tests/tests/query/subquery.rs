@@ -2,7 +2,7 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb::types::{RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
-    Create, Delete, Expr, Order, QueryError, Return, Select, Selection, Update,
+    Create, Delete, Expr, Order, QueryError, Returning, Select, Selection, Update,
 };
 
 use crate::embedded_db::{TestResult, assert_variables, fetch, fresh, ids_of, run};
@@ -222,7 +222,7 @@ fn a_subquery_as_a_create_set_value_stores_its_result() {
                     .condition(Expr::field("age").gt(15)),
             )
             .set("kind", "older")
-            .returning(Return::value(Expr::field("names")))
+            .returning(Returning::value(Expr::field("names")))
             .build()?;
         assert_eq!(
             query.sql(),
@@ -247,7 +247,7 @@ fn a_subquery_as_an_update_set_value_stores_its_result() {
                     .from("person")
                     .condition(Expr::field("age").gt(15)),
             )
-            .returning(Return::value(Expr::field("older")))
+            .returning(Returning::value(Expr::field("older")))
             .build()?;
         assert_eq!(
             query.sql(),
@@ -286,7 +286,7 @@ fn a_subquery_as_a_target_of_each_statement_runs() {
 
         let query = Update::new(adults())
             .set("adult", true)
-            .returning(Return::value(Expr::field("name")))
+            .returning(Returning::value(Expr::field("name")))
             .build()?;
         assert_eq!(
             query.sql(),
@@ -324,7 +324,7 @@ fn create_update_and_delete_nest_as_values() {
                             "author",
                             Select::value(Expr::field("name")).from_only(person(2)),
                         )
-                        .returning(Return::value(Expr::field("author"))),
+                        .returning(Returning::value(Expr::field("author"))),
                 ),
             )
             .set(
@@ -332,7 +332,7 @@ fn create_update_and_delete_nest_as_values() {
                 Expr::subquery(
                     Update::new(person(3))
                         .set("name", "z")
-                        .returning(Return::value(Expr::field("name"))),
+                        .returning(Returning::value(Expr::field("name"))),
                 ),
             )
             .set(
@@ -342,11 +342,11 @@ fn create_update_and_delete_nest_as_values() {
                     [Expr::subquery(
                         Delete::new("test")
                             .condition(Expr::field("test").eq(1))
-                            .returning(Return::Before),
+                            .returning(Returning::Before),
                     )],
                 ),
             )
-            .returning(Return::fields([
+            .returning(Returning::fields([
                 Selection::field("log"),
                 Selection::field("renamed"),
                 Selection::field("removed"),

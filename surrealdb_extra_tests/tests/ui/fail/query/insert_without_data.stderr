@@ -1,0 +1,5 @@
+error[E0599]: no method named `build` found for struct `InsertInto` in the current scope
+ --> tests/ui/fail/query/insert_without_data.rs:4:31
+  |
+4 |     let _ = Insert::into("t").build();
+  |                               ^^^^^ method not found in `InsertInto`

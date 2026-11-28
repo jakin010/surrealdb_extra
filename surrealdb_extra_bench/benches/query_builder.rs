@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use surrealdb_extra::query::{
-    Create, Delete, Expr, Group, Order, Query, QueryError, Return, Select, Selection, Transaction,
-    Update,
+    Create, Delete, Expr, Group, Insert, Order, Query, QueryError, Relate, Returning, Select,
+    Selection, Transaction, Update, Upsert,
 };
 use surrealdb_extra::types::{RecordId, RecordIdKeyRange, object};
 
@@ -64,7 +64,7 @@ fn create(criterion: &mut Criterion) {
         .set_add("tags", "new")
         .set_add_unique("seen", "home")
         .set_subtract("score", 1)
-        .returning(Return::After)
+        .returning(Returning::After)
         .timeout(Duration::from_secs(2));
     bench_build(criterion, "complex CREATE", &complex, Create::build);
 }
@@ -77,7 +77,7 @@ fn update(criterion: &mut Criterion) {
         .with_noindex()
         .merge(object! { settings: object! { theme: "dark" } })
         .condition(Expr::field("settings.theme").is_none())
-        .returning(Return::Diff)
+        .returning(Returning::Diff)
         .timeout(Duration::from_secs(10))
         .explain();
     bench_build(criterion, "complex UPDATE", &complex, Update::build);
@@ -90,7 +90,7 @@ fn delete(criterion: &mut Criterion) {
     let complex = Delete::new("person")
         .with_noindex()
         .condition(Expr::field("age").lt(18))
-        .returning(Return::Before)
+        .returning(Returning::Before)
         .timeout(Duration::from_secs(5))
         .explain();
     bench_build(criterion, "complex DELETE", &complex, Delete::build);
@@ -115,7 +115,64 @@ fn transaction(criterion: &mut Criterion) {
     bench_build(criterion, "transaction", &query, Transaction::build);
 }
 
+fn upsert(criterion: &mut Criterion) {
+    let complex = Upsert::new([
+        RecordId::new("person", "tobie"),
+        RecordId::new("person", "jaime"),
+    ])
+    .set("name", "Tobie")
+    .set_add("tags", "returning")
+    .set_add_unique("seen", "home")
+    .set_subtract("credits", 1)
+    .condition(
+        Expr::field("active")
+            .eq(true)
+            .and(Expr::field("credits").gt(0)),
+    )
+    .returning(Returning::After)
+    .timeout(Duration::from_secs(5));
+    bench_build(criterion, "complex UPSERT", &complex, Upsert::build);
+}
+
+fn insert(criterion: &mut Criterion) {
+    let first = Insert::into("person")
+        .fields(["id", "name", "age"])
+        .values([Expr::value(0), Expr::value("person 0"), Expr::value(20)]);
+    let rows = (1..100).fold(first, |insert, index| {
+        insert.values([
+            Expr::value(index),
+            Expr::value(format!("person {index}")),
+            Expr::value(20 + index % 50),
+        ])
+    });
+    bench_build(criterion, "INSERT of 100 rows", &rows, Insert::build);
+
+    let documents: Vec<_> = (0..100)
+        .map(|index| object! { id: index, name: format!("person {index}"), age: 20 + index % 50 })
+        .collect();
+    let value = Insert::into("person").value(documents);
+    bench_build(
+        criterion,
+        "INSERT of a 100-element array",
+        &value,
+        Insert::build,
+    );
+}
+
+fn relate(criterion: &mut Criterion) {
+    let query = Relate::new(
+        RecordId::new("person", "tobie"),
+        "likes",
+        RecordId::new("post", "surrealdb"),
+    )
+    .set("since", "2024-01-01")
+    .set_add("reasons", "fast")
+    .returning(Returning::After)
+    .timeout(Duration::from_secs(2));
+    bench_build(criterion, "RELATE", &query, Relate::build);
+}
+
 criterion_group!(
-    benches, select, create, update, delete, subqueries, transaction
+    benches, select, create, update, delete, subqueries, transaction, upsert, insert, relate
 );
 criterion_main!(benches);

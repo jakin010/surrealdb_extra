@@ -1,6 +1,6 @@
+use super::GraphStep;
 use crate::query::QueryError;
 use crate::query::sql_writer::SqlWriter;
-use crate::types::Table;
 
 /// A field path: field names, `.*`, `[n]` and graph steps.
 ///
@@ -16,32 +16,36 @@ use crate::types::Table;
 /// | `Field::graph().incoming("likes").incoming("person")` | `<-likes<-person` |
 /// | `Field::graph().both("knows")` | `<->knows` |
 /// | `Field::new("friends").outgoing("likes")` | `friends->likes` |
+/// | `Field::graph().outgoing(GraphStep::any().limit(5))` | `->(? LIMIT 5)` |
 /// | `Field::from_parts(["a.b", "c"])` | `` `a.b`.c `` |
 ///
-/// An empty name, path or part makes `build` fail with
-/// [`QueryError::EmptyName`].
+/// A graph step takes a [`GraphStep`], so it may filter the edges; its
+/// condition binds its values like any [`Expr`](super::Expr). An empty
+/// name, path or part makes `build` fail with [`QueryError::EmptyName`].
 ///
 /// ```
-/// use surrealdb_extra::query::Field;
+/// use surrealdb_extra::query::{Expr, Field};
 ///
 /// let city = Field::new("address").part("city");
-/// assert_eq!(city, Field::new("address.city"));
-/// assert_eq!(Field::from("address.city"), city);
+/// let built = Expr::field(city).build()?;
+/// assert_eq!(built.sql(), "address.city");
+/// assert_eq!(Expr::field("address.city").build()?.sql(), built.sql());
+/// # Ok::<(), surrealdb_extra::query::QueryError>(())
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Field {
     steps: Vec<Step>,
     empty: Option<EmptyInput>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 enum Step {
     Part(String),
     All,
     Index(i64),
-    Outgoing(String),
-    Incoming(String),
-    Both(String),
+    Outgoing(Box<GraphStep>),
+    Incoming(Box<GraphStep>),
+    Both(Box<GraphStep>),
 }
 
 /// The first empty input the path was given, reported when it renders.
@@ -124,22 +128,25 @@ impl Field {
         self
     }
 
-    /// Adds an outgoing graph step to `table`: `->table`.
+    /// Adds an outgoing graph step: `->likes`, or `->(likes WHERE ..)` for
+    /// a filtered [`GraphStep`].
     #[must_use]
-    pub fn outgoing(self, table: impl Into<Table>) -> Self {
-        self.graph_step(table, Step::Outgoing)
+    pub fn outgoing(self, step: impl Into<GraphStep>) -> Self {
+        self.graph_step(step, Step::Outgoing)
     }
 
-    /// Adds an incoming graph step from `table`: `<-table`.
+    /// Adds an incoming graph step: `<-likes`, or `<-(likes WHERE ..)` for
+    /// a filtered [`GraphStep`].
     #[must_use]
-    pub fn incoming(self, table: impl Into<Table>) -> Self {
-        self.graph_step(table, Step::Incoming)
+    pub fn incoming(self, step: impl Into<GraphStep>) -> Self {
+        self.graph_step(step, Step::Incoming)
     }
 
-    /// Adds a graph step to `table` in both directions: `<->table`.
+    /// Adds a graph step in both directions: `<->likes`, or
+    /// `<->(likes WHERE ..)` for a filtered [`GraphStep`].
     #[must_use]
-    pub fn both(self, table: impl Into<Table>) -> Self {
-        self.graph_step(table, Step::Both)
+    pub fn both(self, step: impl Into<GraphStep>) -> Self {
+        self.graph_step(step, Step::Both)
     }
 
     /// Writes the path, or fails on an empty name, path or part. `clause`
@@ -167,8 +174,7 @@ impl Field {
                 clause,
             });
         }
-        self.write_steps(writer, false);
-        Ok(())
+        self.write_steps(writer, false, clause)
     }
 
     /// Writes the paths joined with `, `, or fails on an empty list, naming
@@ -195,8 +201,7 @@ impl Field {
         &self, writer: &mut SqlWriter, clause: &'static str,
     ) -> Result<(), QueryError> {
         self.check_empty_input(clause)?;
-        self.write_steps(writer, true);
-        Ok(())
+        self.write_steps(writer, true, clause)
     }
 
     fn check_empty_input(&self, clause: &'static str) -> Result<(), QueryError> {
@@ -210,7 +215,9 @@ impl Field {
         }
     }
 
-    fn write_steps(&self, writer: &mut SqlWriter, after_expression: bool) {
+    fn write_steps(
+        &self, writer: &mut SqlWriter, after_expression: bool, clause: &'static str,
+    ) -> Result<(), QueryError> {
         for (position, step) in self.steps.iter().enumerate() {
             match step {
                 Step::Part(name) => {
@@ -221,20 +228,21 @@ impl Field {
                 }
                 Step::All => writer.push_str(".*"),
                 Step::Index(index) => writer.push_str(&format!("[{index}]")),
-                Step::Outgoing(table) => {
+                Step::Outgoing(step) => {
                     writer.push_str("->");
-                    writer.push_name(table);
+                    step.render(writer, clause)?;
                 }
-                Step::Incoming(table) => {
+                Step::Incoming(step) => {
                     writer.push_str("<-");
-                    writer.push_name(table);
+                    step.render(writer, clause)?;
                 }
-                Step::Both(table) => {
+                Step::Both(step) => {
                     writer.push_str("<->");
-                    writer.push_name(table);
+                    step.render(writer, clause)?;
                 }
             }
         }
+        Ok(())
     }
 
     fn empty_path() -> Self {
@@ -244,12 +252,14 @@ impl Field {
         }
     }
 
-    fn graph_step(mut self, table: impl Into<Table>, step: fn(String) -> Step) -> Self {
-        let table = table.into().into_string();
-        if table.is_empty() {
+    fn graph_step(
+        mut self, graph_step: impl Into<GraphStep>, step: fn(Box<GraphStep>) -> Step,
+    ) -> Self {
+        let graph_step = graph_step.into();
+        if graph_step.has_empty_table() {
             self.report_empty("graph table", String::new());
         }
-        self.steps.push(step(table));
+        self.steps.push(step(Box::new(graph_step)));
         self
     }
 
@@ -497,11 +507,78 @@ mod tests {
     }
 
     #[test]
-    fn string_conversions_equal_new() {
-        assert_eq!(Field::from("a.b"), Field::new("a.b"));
-        assert_eq!(Field::from(String::from("a.b")), Field::new("a.b"));
+    fn string_conversions_render_as_new() {
+        let expected = rendered(&Field::new("a.b")).unwrap();
+        assert_eq!(rendered(&Field::from("a.b")).unwrap(), expected);
+        assert_eq!(
+            rendered(&Field::from(String::from("a.b"))).unwrap(),
+            expected
+        );
         let field: Field = "a.b".into();
-        assert_eq!(field, Field::new("a.b"));
+        assert_eq!(rendered(&field).unwrap(), expected);
+        assert_eq!(
+            rendered(&Field::new("a").part("b")).unwrap(),
+            expected,
+            "part adds the same step as a dot"
+        );
+    }
+
+    #[test]
+    fn filtered_graph_steps_render_in_parentheses_and_bind_their_values() {
+        let field = Field::graph()
+            .outgoing(
+                GraphStep::from("manages").condition(crate::query::Expr::field("role").eq("owner")),
+            )
+            .outgoing("profile")
+            .part("username");
+        let mut writer = SqlWriter::new();
+        field.render(&mut writer, "fields").unwrap();
+        let query = writer.finish();
+        assert_eq!(
+            query.sql(),
+            "->(manages WHERE role = $qb_0)->profile.username"
+        );
+        assert_eq!(query.variables().len(), 1);
+        assert_renders(&Field::graph().outgoing(GraphStep::any()), "->?");
+        assert_renders(
+            &Field::graph()
+                .incoming(GraphStep::tables(["a", "b"]))
+                .incoming("person"),
+            "<-(a, b)<-person",
+        );
+        assert_renders(
+            &Field::graph().both(GraphStep::from("k").limit(1)),
+            "<->(k LIMIT 1)",
+        );
+        assert_renders(
+            &Field::new("friends").outgoing(GraphStep::from("likes").alias("l")),
+            "friends->(likes AS l)",
+        );
+    }
+
+    #[test]
+    fn a_graph_step_error_fails_the_path() {
+        let error =
+            rendered(&Field::graph().outgoing(GraphStep::tables(Vec::<&str>::new()))).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                QueryError::EmptyList {
+                    clause: "graph step"
+                }
+            ),
+            "{error:?}"
+        );
+        assert_empty(
+            &Field::graph().outgoing(GraphStep::tables(["a", ""])),
+            "graph table",
+            "",
+        );
+        let error = rendered(&Field::graph().outgoing(GraphStep::from("t").alias(""))).unwrap_err();
+        assert!(
+            matches!(error, QueryError::EmptyAlias { clause: "fields" }),
+            "{error:?}"
+        );
     }
 
     #[test]

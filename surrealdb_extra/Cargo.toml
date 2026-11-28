@@ -14,10 +14,11 @@ categories = ["database", "database-implementations"]
 surrealdb_extra_derive = { version = "0.14.0", path = "../surrealdb_extra_derive" }
 surrealdb-types = { workspace = true }
 surrealdb = { workspace = true, optional = true, default-features = false }
+uuid = { version = "1", optional = true }
 
 [features]
 default = ["table"]
-table = ["surrealdb_extra_derive/table"]
+table = ["surrealdb_extra_derive/table", "dep:uuid"]
 repr = ["surrealdb_extra_derive/repr"]
 query = ["surrealdb_extra_derive/query"]
 surrealdb = ["query", "dep:surrealdb"]

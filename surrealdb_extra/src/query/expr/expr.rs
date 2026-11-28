@@ -1,14 +1,15 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::ops::{Add, Div, Mul, Not, Sub};
 use std::sync::Arc;
 
 use super::operator::Operator;
-use super::{Field, IntoExpr, Raw};
+use super::{Field, GraphStep, IntoExpr, Raw};
 use crate::query::redacted::Redacted;
-use crate::query::sql_writer::{GENERATED_PREFIX, SqlWriter, is_identifier};
-use crate::query::statement::sealed::Sealed;
-use crate::query::{QueryError, Statement};
-use crate::types::{SurrealValue, Table, ToSql, Value};
+use crate::query::sql_writer::{SqlWriter, is_identifier, object_key};
+use crate::query::statement::Sealed;
+use crate::query::{BuildOptions, Query, QueryError, Statement};
+use crate::types::{SurrealValue, ToSql, Value};
 
 /// A SurrealQL expression: a field, a value, a parameter, a function call,
 /// a path on one of these, or operators combining them.
@@ -21,19 +22,24 @@ use crate::types::{SurrealValue, Table, ToSql, Value};
 /// | `Expr::param("user").part("id")` | `$user.id` |
 /// | `Expr::none()`, `Expr::null()` | `NONE`, `NULL` |
 /// | `Expr::function("string::lowercase", [Expr::field("name")])` | `string::lowercase(name)` |
+/// | `Expr::call("time::now")` | `time::now()` |
+/// | `Expr::object([("a", 1)])` | `{ a: $qb_0 }` |
+/// | `Expr::array([1, 2])` | `[$qb_0, $qb_1]` |
 /// | `Expr::value(record).outgoing("likes")` | `$qb_0->likes` |
 /// | `Expr::field("age").gte(18).and(Expr::field("active"))` | `age >= $qb_0 AND active` |
 /// | `Expr::field("price") * Expr::field("quantity") + 5` | `price * quantity + $qb_0` |
 /// | `!Expr::field("active")` | `!active` |
+/// | `Expr::field("nickname").nullish_or(Expr::field("name"))` | `nickname ?? name` |
 ///
-/// Operators are methods (`eq`, `contains`, `and`...) and the Rust
-/// operators `+`, `-`, `*`, `/` and `!`. The expression tree decides the
-/// grouping, never the order of the calls: the text gets parentheses where
-/// SurrealDB's precedence would read it differently, such as
-/// `(a OR b) AND c`, and around a comparison inside another comparison,
-/// `(a = b) = c`, which SurrealDB rejects bare. SurrealQL has no `NOT`
-/// keyword: `!` renders `!active`, or `!(a AND b)` for an operator
-/// expression. `1 + expr` can't be written in Rust; write
+/// Operators are methods (`eq`, `contains`, `and`, `nullish_or`...) and
+/// the Rust operators `+`, `-`, `*`, `/` and `!`. The expression tree
+/// decides the grouping, never the order of the calls: the text gets
+/// parentheses where SurrealDB's precedence would read it differently, such
+/// as `(a OR b) AND c`, and around a comparison inside another comparison,
+/// `(a = b) = c`, which SurrealDB rejects bare. `??` and `?:` bind looser
+/// than `OR`, and one inside the other is grouped: `(a ?? b) ?: c`.
+/// SurrealQL has no `NOT` keyword: `!` renders `!active`, or `!(a AND b)`
+/// for an operator expression. `1 + expr` can't be written in Rust; write
 /// `Expr::value(1) + expr`.
 ///
 /// `NONE` and `NULL` are written as keywords, never bound: a value that
@@ -86,6 +92,8 @@ enum Node {
     Not(Box<Expr>),
     Raw(Raw),
     Subquery(Arc<dyn NestedStatement>),
+    Object(Vec<(String, Expr)>),
+    Array(Vec<Expr>),
 }
 
 /// A statement that can sit inside an expression. Shared, not copied, on
@@ -110,9 +118,11 @@ impl Expr {
         }
     }
 
-    /// A value written into the text through its [`ToSql`] form instead of
-    /// being bound: `Expr::inline(18)` renders `18`, and a string is quoted
-    /// and escaped.
+    /// A value written into the text instead of being bound:
+    /// `Expr::inline(18)` renders `18`, and a string is quoted and escaped.
+    /// It is written as [`BuildOptions::inline_trusted_values`] writes
+    /// values, so a table renders `type::table('person')`, alone or inside
+    /// an array or object, and never reads as a field.
     pub fn inline(value: impl SurrealValue) -> Self {
         match value.into_value() {
             Value::None => Self::none(),
@@ -126,7 +136,8 @@ impl Expr {
     ///
     /// An empty name makes `build` fail with [`QueryError::EmptyName`], and
     /// a name that starts with `qb_`, the prefix of the generated variables,
-    /// with [`QueryError::ReservedPrefix`].
+    /// or with the [`BuildOptions::prefix`] of the build, with
+    /// [`QueryError::ReservedPrefix`].
     pub fn param(name: impl Into<String>) -> Self {
         Self::from_node(Node::Param(name.into()))
     }
@@ -159,6 +170,84 @@ impl Expr {
         })
     }
 
+    /// A function call without arguments: `name()`, the short form of
+    /// [`Expr::function`]`(name, [])`. The name is checked as
+    /// [`Expr::function`] checks it: an invalid one makes `build` fail with
+    /// [`QueryError::InvalidFunctionName`].
+    ///
+    /// ```
+    /// use surrealdb_extra::query::Expr;
+    ///
+    /// let fresh = Expr::field("expires_at").gt(Expr::call("time::now")).build()?;
+    /// assert_eq!(fresh.sql(), "expires_at > time::now()");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    pub fn call(name: impl Into<String>) -> Self {
+        Self::function(name, Vec::<Self>::new())
+    }
+
+    /// An object literal: `{ key: value, key: value }`, or `{}` without
+    /// pairs. The values render as any expression, so plain values are
+    /// bound as `$qb_<n>` in the order of the text.
+    ///
+    /// A key renders bare when it matches `[A-Za-z_][A-Za-z0-9_]*`, a
+    /// keyword such as `value` or `select` too, and isn't exactly `NaN` or
+    /// `Infinity`; any other key renders as a single-quoted string with `\`
+    /// and `'` escaped: `{ 'a-b': 3, '': 4 }`. The same key twice makes
+    /// `build` fail with [`QueryError::DuplicateKey`]. As a statement of
+    /// its own the object renders bare: SurrealDB reads `{ a: 1 }` there as
+    /// an object, not a block.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use surrealdb_extra::query::Expr;
+    ///
+    /// let content = Expr::object([
+    ///     ("code_hash", Expr::function("crypto::sha256", [Expr::param("code")])),
+    ///     ("expires_at", Expr::call("time::now") + Expr::inline(Duration::from_secs(600))),
+    /// ])
+    /// .build()?;
+    /// assert_eq!(
+    ///     content.sql(),
+    ///     "{ code_hash: crypto::sha256($code), expires_at: time::now() + 10m }"
+    /// );
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    pub fn object<I, K, V>(pairs: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: IntoExpr,
+    {
+        Self::from_node(Node::Object(
+            pairs
+                .into_iter()
+                .map(|(key, value)| (key.into(), value.into_expr()))
+                .collect(),
+        ))
+    }
+
+    /// An array literal: `[item, item]`, or `[]` without items. Plain
+    /// values are bound as `$qb_<n>` in the order of the text.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::Expr;
+    ///
+    /// let list = Expr::array([Expr::value(1), Expr::field("n")]).build()?;
+    /// assert_eq!(list.sql(), "[$qb_0, n]");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    pub fn array<I>(items: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: IntoExpr,
+    {
+        Self::from_node(Node::Array(
+            items.into_iter().map(IntoExpr::into_expr).collect(),
+        ))
+    }
+
     /// Reads the field `name` of the expression's value: `.name`, escaped
     /// like a field part.
     #[must_use]
@@ -178,22 +267,25 @@ impl Expr {
         self.with_path(|path| path.index(index))
     }
 
-    /// An outgoing graph step to `table`: `->table`.
+    /// An outgoing graph step: `->likes`, or `->(likes WHERE ..)` for a
+    /// filtered [`GraphStep`].
     #[must_use]
-    pub fn outgoing(self, table: impl Into<Table>) -> Self {
-        self.with_path(|path| path.outgoing(table))
+    pub fn outgoing(self, step: impl Into<GraphStep>) -> Self {
+        self.with_path(|path| path.outgoing(step))
     }
 
-    /// An incoming graph step from `table`: `<-table`.
+    /// An incoming graph step: `<-likes`, or `<-(likes WHERE ..)` for a
+    /// filtered [`GraphStep`].
     #[must_use]
-    pub fn incoming(self, table: impl Into<Table>) -> Self {
-        self.with_path(|path| path.incoming(table))
+    pub fn incoming(self, step: impl Into<GraphStep>) -> Self {
+        self.with_path(|path| path.incoming(step))
     }
 
-    /// A graph step to `table` in both directions: `<->table`.
+    /// A graph step in both directions: `<->likes`, or
+    /// `<->(likes WHERE ..)` for a filtered [`GraphStep`].
     #[must_use]
-    pub fn both(self, table: impl Into<Table>) -> Self {
-        self.with_path(|path| path.both(table))
+    pub fn both(self, step: impl Into<GraphStep>) -> Self {
+        self.with_path(|path| path.both(step))
     }
 
     /// `self = other`.
@@ -311,6 +403,47 @@ impl Expr {
         self.binary(Operator::Or, other)
     }
 
+    /// `self ?? other`: `self`, or `other` when `self` is `NONE` or `NULL`.
+    ///
+    /// It binds looser than every other operator, `OR` too: `a OR b ?? c`
+    /// means `(a OR b) ?? c`. A chain renders flat, `a ?? b ?? c`; a mix
+    /// with `?:` is grouped, `(a ?? b) ?: c`.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::Expr;
+    ///
+    /// let secret = Expr::field("recovery_key_secret").nullish_or(1).build()?;
+    /// assert_eq!(secret.sql(), "recovery_key_secret ?? $qb_0");
+    /// let grouped = Expr::field("a").nullish_or(Expr::field("b")).eq(1).build()?;
+    /// assert_eq!(grouped.sql(), "(a ?? b) = $qb_0");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    #[must_use]
+    pub fn nullish_or(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::NullishOr, other)
+    }
+
+    /// `self ?: other`: `self`, or `other` when `self` is falsy: `NONE`,
+    /// `NULL`, `false`, `0`, `''`, `[]` or `{}`.
+    ///
+    /// It binds as [`nullish_or`](Self::nullish_or) does, looser than `OR`:
+    /// a chain renders flat, `a ?: b ?: c`, and a mix with `??` is grouped.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::Expr;
+    ///
+    /// let name = Expr::field("nickname")
+    ///     .truthy_or(Expr::field("name"))
+    ///     .truthy_or("anonymous")
+    ///     .build()?;
+    /// assert_eq!(name.sql(), "nickname ?: name ?: $qb_0");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    #[must_use]
+    pub fn truthy_or(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::TruthyOr, other)
+    }
+
     /// `self IS NONE`: the value is absent.
     #[must_use]
     pub fn is_none(self) -> Self {
@@ -362,6 +495,42 @@ impl Expr {
         builder.into_expr()
     }
 
+    /// The expression as a value on its own, such as a condition to put in
+    /// a hand-written query: `age >= $qb_0`. A leading `$name =` gets no
+    /// parentheses, as it would as a statement.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the [`QueryError`] of the first input that is wrong: an
+    /// empty field or parameter name, an invalid function name, or a raw
+    /// binding that clashes.
+    pub fn build(self) -> Result<Query, QueryError> {
+        self.build_with(BuildOptions::new())
+    }
+
+    /// [`build`](Self::build) with [`BuildOptions`]: a prefix for the
+    /// generated variables, or values written into the text.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::{BuildOptions, Expr};
+    ///
+    /// let fragment = Expr::field("age")
+    ///     .gte(18)
+    ///     .build_with(BuildOptions::new().prefix("adult"))?;
+    /// assert_eq!(fragment.sql(), "age >= $adult_0");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`build`](Self::build) does, and with
+    /// [`QueryError::InvalidPrefix`] for an invalid prefix.
+    pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
+        let mut writer = SqlWriter::from_options(options)?;
+        self.render(&mut writer, "expression")?;
+        Ok(writer.finish())
+    }
+
     /// A nested statement, rendered in parentheses on the same writer, so
     /// its values number on from the outer query's.
     pub(crate) fn from_statement(
@@ -379,7 +548,7 @@ impl Expr {
         match &self.node {
             Node::Field(field) => field.render(writer, clause)?,
             Node::Value(value) => writer.push_value(value.clone()),
-            Node::Inline(value) => writer.push_str(&value.to_sql()),
+            Node::Inline(value) => writer.push_inlined(value),
             Node::Param(name) => {
                 if name.is_empty() {
                     return Err(QueryError::EmptyName {
@@ -388,9 +557,7 @@ impl Expr {
                         clause,
                     });
                 }
-                if name.starts_with(GENERATED_PREFIX) {
-                    return Err(QueryError::ReservedPrefix { name: name.clone() });
-                }
+                writer.check_reserved_prefix(name)?;
                 writer.push_parameter_name(name);
             }
             Node::None => writer.push_str("NONE"),
@@ -434,7 +601,42 @@ impl Expr {
                 Sealed::render(&**statement, writer)?;
                 writer.push_str(")");
             }
+            Node::Object(pairs) => Self::render_object(pairs, writer, clause)?,
+            Node::Array(items) => {
+                writer.push_str("[");
+                for (position, item) in items.iter().enumerate() {
+                    if position > 0 {
+                        writer.push_str(", ");
+                    }
+                    item.render(writer, clause)?;
+                }
+                writer.push_str("]");
+            }
         }
+        Ok(())
+    }
+
+    fn render_object(
+        pairs: &[(String, Self)], writer: &mut SqlWriter, clause: &'static str,
+    ) -> Result<(), QueryError> {
+        let mut keys = HashSet::with_capacity(pairs.len());
+        if let Some((key, _)) = pairs.iter().find(|(key, _)| !keys.insert(key.as_str())) {
+            return Err(QueryError::DuplicateKey { key: key.clone() });
+        }
+        if pairs.is_empty() {
+            writer.push_str("{}");
+            return Ok(());
+        }
+        writer.push_str("{ ");
+        for (position, (key, value)) in pairs.iter().enumerate() {
+            if position > 0 {
+                writer.push_str(", ");
+            }
+            writer.push_str(&object_key(key));
+            writer.push_str(": ");
+            value.render(writer, clause)?;
+        }
+        writer.push_str(" }");
         Ok(())
     }
 
@@ -449,6 +651,29 @@ impl Expr {
         } else {
             self.render(writer, clause)
         }
+    }
+
+    /// Whether the expression may stand bare as a `RELATE` end or edge:
+    /// SurrealDB's parser takes only a parameter, a statement or `( expr )`
+    /// there. A bound value renders as a generated parameter, but as text
+    /// when `writer` inlines values; a nested statement brings its own
+    /// parentheses.
+    pub(crate) fn renders_bare_in_relate(&self, writer: &SqlWriter) -> bool {
+        match self.node {
+            Node::Param(_) | Node::Subquery(_) => true,
+            Node::Value(_) => !writer.inlines_values(),
+            _ => false,
+        }
+    }
+
+    /// Writes the expression as a `RELATE` end or edge: bare where
+    /// [`renders_bare_in_relate`](Self::renders_bare_in_relate) allows it,
+    /// in parentheses otherwise.
+    pub(crate) fn render_in_relate(
+        &self, writer: &mut SqlWriter, clause: &'static str,
+    ) -> Result<(), QueryError> {
+        let parenthesize = !self.renders_bare_in_relate(writer);
+        self.render_grouped(writer, clause, parenthesize)
     }
 
     /// An operator expression, or a raw fragment, which may hold one:
@@ -472,6 +697,7 @@ impl Expr {
         };
         operator.level() < parent.level()
             || (operator.is_comparison() && parent.is_comparison())
+            || operator.mixes_with(parent)
             || (is_right
                 && operator.level() == parent.level()
                 && !(operator == parent && parent.chains_flat()))
@@ -633,6 +859,11 @@ impl fmt::Debug for Node {
             Self::Subquery(statement) => {
                 formatter.debug_tuple("Subquery").field(statement).finish()
             }
+            Self::Object(pairs) => formatter
+                .debug_map()
+                .entries(pairs.iter().map(|(key, value)| (key, value)))
+                .finish(),
+            Self::Array(items) => formatter.debug_list().entries(items).finish(),
         }
     }
 }
@@ -737,6 +968,19 @@ mod tests {
     }
 
     #[test]
+    fn an_inlined_table_renders_as_type_table_alone_and_nested() {
+        use crate::types::Table;
+        assert_unbound(
+            &Expr::inline(Table::from("person")),
+            "type::table('person')",
+        );
+        assert_unbound(
+            &Expr::inline(vec![Table::from("person").into_value(), 1_i64.into_value()]),
+            "[type::table('person'), 1]",
+        );
+    }
+
+    #[test]
     fn an_inlined_string_with_a_quote_backslash_and_newline_is_escaped() {
         assert_unbound(
             &Expr::inline("it's a \\ path\nnext".to_string()),
@@ -788,6 +1032,39 @@ mod tests {
         assert_unbound(
             &user().outgoing("likes").part("title").index(0).all(),
             "$user->likes.title[0].*",
+        );
+    }
+
+    #[test]
+    fn filtered_graph_steps_render_on_expression_paths() {
+        let user = || Expr::param("user");
+        let query = built(
+            &user()
+                .outgoing(GraphStep::from("likes").condition(Expr::field("w").eq(1)))
+                .outgoing("person"),
+        )
+        .unwrap();
+        assert_eq!(query.sql(), "$user->(likes WHERE w = $qb_0)->person");
+        assert_eq!(query.variables().len(), 1);
+        assert_unbound(&user().outgoing(GraphStep::any()), "$user->?");
+        assert_unbound(
+            &user().incoming(GraphStep::tables(["a", "b"])),
+            "$user<-(a, b)",
+        );
+        assert_unbound(
+            &user().both(GraphStep::from("k").start(1).limit(2)),
+            "$user<->(k LIMIT 2 START 1)",
+        );
+        assert_unbound(
+            &(Expr::field("a") + Expr::field("b")).outgoing(GraphStep::from("t").alias("x")),
+            "(a + b)->(t AS x)",
+        );
+        let error = built(&user().outgoing(GraphStep::tables(Vec::<&str>::new()))).unwrap_err();
+        assert_eq!(
+            error,
+            QueryError::EmptyList {
+                clause: "graph step"
+            }
         );
     }
 
@@ -1192,6 +1469,74 @@ mod tests {
     }
 
     #[test]
+    fn nullish_or_and_truthy_or_render_their_operators() {
+        let query = built(&Expr::field("recovery_key_secret").nullish_or(1_i64)).unwrap();
+        assert_eq!(query.sql(), "recovery_key_secret ?? $qb_0");
+        assert_eq!(query.variables().get("qb_0"), Some(&1_i64.into_value()));
+        assert_all_unbound(vec![
+            (a().nullish_or(b()), "a ?? b"),
+            (a().truthy_or(b()), "a ?: b"),
+        ]);
+    }
+
+    #[test]
+    fn nullish_or_and_truthy_or_bind_looser_than_or() {
+        assert_all_unbound(vec![
+            (a().or(b()).nullish_or(c()), "a OR b ?? c"),
+            (a().or(b().nullish_or(c())), "a OR (b ?? c)"),
+            (a().nullish_or(b()).or(c()), "(a ?? b) OR c"),
+            (a().nullish_or(b().or(c())), "a ?? b OR c"),
+            (a().and(b()).truthy_or(c()), "a AND b ?: c"),
+            (a().truthy_or(b()).and(c()), "(a ?: b) AND c"),
+            (c().and(a().truthy_or(b())), "c AND (a ?: b)"),
+        ]);
+    }
+
+    #[test]
+    fn chains_of_nullish_or_or_truthy_or_render_flat_whichever_side_nests() {
+        assert_all_unbound(vec![
+            (a().nullish_or(b()).nullish_or(c()), "a ?? b ?? c"),
+            (a().nullish_or(b().nullish_or(c())), "a ?? b ?? c"),
+            (a().truthy_or(b()).truthy_or(c()), "a ?: b ?: c"),
+            (a().truthy_or(b().truthy_or(c())), "a ?: b ?: c"),
+        ]);
+    }
+
+    #[test]
+    fn a_mix_of_nullish_or_and_truthy_or_is_grouped_on_either_side() {
+        assert_all_unbound(vec![
+            (a().nullish_or(b()).truthy_or(c()), "(a ?? b) ?: c"),
+            (a().nullish_or(b().truthy_or(c())), "a ?? (b ?: c)"),
+            (a().truthy_or(b()).nullish_or(c()), "(a ?: b) ?? c"),
+            (a().truthy_or(b().nullish_or(c())), "a ?: (b ?? c)"),
+        ]);
+    }
+
+    #[test]
+    fn nullish_or_under_a_comparison_arithmetic_not_or_a_path_is_grouped() {
+        assert_all_unbound(vec![
+            (a().nullish_or(b()).eq(c()), "(a ?? b) = c"),
+            (c().eq(a().nullish_or(b())), "c = (a ?? b)"),
+            (a().eq(b()).nullish_or(c()), "a = b ?? c"),
+            (a().nullish_or(b()) + c(), "(a ?? b) + c"),
+            (c() + a().truthy_or(b()), "c + (a ?: b)"),
+            ((a() + b()).nullish_or(c()), "a + b ?? c"),
+            (!a().nullish_or(b()), "!(a ?? b)"),
+            ((!a()).nullish_or(b()), "!a ?? b"),
+            (a().nullish_or(b()).part("x"), "(a ?? b).x"),
+            (a().truthy_or(b()).index(0), "(a ?: b)[0]"),
+        ]);
+    }
+
+    #[test]
+    fn a_statement_starting_with_a_parameter_and_equals_under_nullish_or_is_grouped() {
+        let expr = Expr::param("x").eq(1_i64).nullish_or(2_i64);
+        assert_eq!(statement_sql(&expr), "($x = $qb_0 ?? $qb_1)");
+        let expr = Expr::param("x").nullish_or(2_i64);
+        assert_eq!(statement_sql(&expr), "$x ?? $qb_0");
+    }
+
+    #[test]
     fn an_error_in_an_operand_fails_the_expression() {
         let error = built(&Expr::field("a").eq(Expr::field(""))).unwrap_err();
         assert_eq!(error.to_string(), "empty field path in `where`");
@@ -1228,7 +1573,7 @@ mod tests {
         let nested = Expr::field("a").eq(Expr::param("qb_x").part("id"));
         assert!(matches!(
             built(&nested),
-            Err(QueryError::ReservedPrefix { name }) if name == "qb_x"
+            Err(QueryError::ReservedPrefix { name, prefix }) if name == "qb_x" && prefix == "qb_"
         ));
     }
 
@@ -1308,7 +1653,7 @@ mod tests {
             assert!(
                 matches!(
                     &error,
-                    QueryError::ReservedPrefix { name: reported }
+                    QueryError::ReservedPrefix { name: reported, .. }
                         | QueryError::InvalidBindName { name: reported }
                         if reported == name
                 ),
@@ -1449,5 +1794,197 @@ mod tests {
         assert!(printed.contains("Subquery"), "{printed}");
         assert!(printed.contains("<redacted>"), "{printed}");
         assert!(!printed.contains("secret"), "{printed}");
+    }
+
+    fn bare_in_relate(expr: &Expr) -> bool {
+        expr.renders_bare_in_relate(&SqlWriter::new())
+    }
+
+    fn bare_in_relate_inlined(expr: &Expr) -> bool {
+        let options = BuildOptions::new().inline_trusted_values();
+        expr.renders_bare_in_relate(&SqlWriter::from_options(options).unwrap())
+    }
+
+    #[test]
+    fn a_parameter_stands_bare_in_relate() {
+        assert!(bare_in_relate(&Expr::param("user")));
+        assert!(bare_in_relate_inlined(&Expr::param("user")));
+    }
+
+    #[test]
+    fn a_bound_value_stands_bare_in_relate_unless_values_are_inlined() {
+        let record = Expr::value(RecordId::new("person", "tobie"));
+        assert!(bare_in_relate(&record));
+        assert!(!bare_in_relate_inlined(&record));
+        assert!(bare_in_relate(&Expr::value(vec![1, 2])));
+    }
+
+    #[test]
+    fn a_nested_statement_stands_bare_in_relate() {
+        let select = Expr::subquery(crate::query::Select::value(Expr::field("id")).from("t"));
+        assert!(bare_in_relate(&select));
+        assert!(bare_in_relate_inlined(&select));
+    }
+
+    #[test]
+    fn a_path_an_operator_a_field_and_a_raw_need_parentheses_in_relate() {
+        for expr in [
+            Expr::param("user").part("id"),
+            Expr::value(RecordId::new("person", 1)).outgoing("likes"),
+            Expr::param("a").eq(1),
+            !Expr::param("a"),
+            Expr::field("id"),
+            Expr::from(Raw::new("person:1")),
+            Expr::function("type::record", [Expr::param("id")]),
+        ] {
+            assert!(!bare_in_relate(&expr), "{expr:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_written_as_text_needs_parentheses_in_relate() {
+        for expr in [
+            Expr::inline(RecordId::new("person", 1)),
+            Expr::none(),
+            Expr::null(),
+            Expr::value(None::<i64>),
+        ] {
+            assert!(!bare_in_relate(&expr), "{expr:?}");
+            assert!(!bare_in_relate_inlined(&expr), "{expr:?}");
+        }
+    }
+
+    #[test]
+    fn call_renders_the_name_with_empty_parentheses() {
+        assert_unbound(&Expr::call("time::now"), "time::now()");
+        assert_unbound(
+            &Expr::field("expires_at").gt(Expr::call("time::now")),
+            "expires_at > time::now()",
+        );
+    }
+
+    #[test]
+    fn call_checks_the_name_as_function_does() {
+        for name in ["", "time::", "a b", "1x", "time::now()"] {
+            assert_eq!(
+                built(&Expr::call(name)).unwrap_err(),
+                QueryError::InvalidFunctionName {
+                    name: name.to_string()
+                },
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn object_keys_render_bare_when_they_are_identifiers_and_quoted_otherwise() {
+        let cases = [
+            ("value", "value"),
+            ("select", "select"),
+            ("NONE", "NONE"),
+            ("_x1", "_x1"),
+            ("nan", "nan"),
+            ("NaN", "'NaN'"),
+            ("Infinity", "'Infinity'"),
+            ("a-b", "'a-b'"),
+            ("", "''"),
+            ("1a", "'1a'"),
+            ("it's", r"'it\'s'"),
+            (r"back\slash", r"'back\\slash'"),
+            ("é", "'é'"),
+        ];
+        for (key, expected) in cases {
+            assert_unbound(
+                &Expr::object([(key, Expr::inline(1))]),
+                &format!("{{ {expected}: 1 }}"),
+            );
+        }
+    }
+
+    #[test]
+    fn empty_object_and_array_render_without_spaces() {
+        assert_unbound(&Expr::object(Vec::<(&str, Expr)>::new()), "{}");
+        assert_unbound(&Expr::array(Vec::<Expr>::new()), "[]");
+    }
+
+    #[test]
+    fn object_and_array_values_bind_in_text_order_at_any_depth() {
+        let expr = Expr::object([
+            ("a", Expr::value(1)),
+            (
+                "b",
+                Expr::array([
+                    Expr::value(2),
+                    Expr::object([("c", Expr::value(3))]),
+                    Expr::array(Vec::<Expr>::new()),
+                ]),
+            ),
+            ("d", Expr::object(Vec::<(&str, Expr)>::new())),
+        ]);
+        let query = built(&expr).unwrap();
+        assert_eq!(
+            query.sql(),
+            "{ a: $qb_0, b: [$qb_1, { c: $qb_2 }, []], d: {} }"
+        );
+        assert_eq!(
+            query.variables(),
+            &variables(vec![
+                ("qb_0", 1.into_value()),
+                ("qb_1", 2.into_value()),
+                ("qb_2", 3.into_value()),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_same_key_twice_is_a_duplicate_key_at_any_depth() {
+        let duplicate = |key: &str| QueryError::DuplicateKey {
+            key: key.to_string(),
+        };
+        let flat = Expr::object([("a", 1), ("b", 2), ("a", 3)]);
+        assert_eq!(built(&flat).unwrap_err(), duplicate("a"));
+        let empty = Expr::object([("", 1), ("", 2)]);
+        assert_eq!(built(&empty).unwrap_err(), duplicate(""));
+        let nested = Expr::array([Expr::object([("x", 1), ("x", 2)])]);
+        assert_eq!(built(&nested).unwrap_err(), duplicate("x"));
+    }
+
+    #[test]
+    fn keys_that_differ_only_in_case_are_different_keys() {
+        assert_unbound(
+            &Expr::object([("a", Expr::inline(1)), ("A", Expr::inline(2))]),
+            "{ a: 1, A: 2 }",
+        );
+    }
+
+    #[test]
+    fn an_object_or_array_takes_a_path_without_parentheses() {
+        assert_unbound(
+            &Expr::object([("a", Expr::inline(1))]).part("a"),
+            "{ a: 1 }.a",
+        );
+        assert_unbound(&Expr::array([Expr::inline(1)]).index(0), "[1][0]");
+    }
+
+    #[test]
+    fn an_object_as_a_statement_renders_bare() {
+        let mut writer = SqlWriter::new();
+        Sealed::render(&Expr::object([("a", Expr::inline(1))]), &mut writer).unwrap();
+        assert_eq!(writer.finish().sql(), "{ a: 1 }");
+    }
+
+    #[test]
+    fn debug_shows_object_keys_and_redacts_their_bound_values() {
+        let debug = format!("{:?}", Expr::object([("secret", "hunter3")]));
+        assert!(debug.contains("secret"), "{debug}");
+        assert!(!debug.contains("hunter3"), "{debug}");
+        let debug = format!("{:?}", Expr::array(["hunter3"]));
+        assert!(!debug.contains("hunter3"), "{debug}");
+    }
+
+    #[test]
+    fn an_object_or_array_needs_parentheses_in_relate() {
+        assert!(!bare_in_relate(&Expr::object([("a", 1)])));
+        assert!(!bare_in_relate(&Expr::array([1])));
     }
 }

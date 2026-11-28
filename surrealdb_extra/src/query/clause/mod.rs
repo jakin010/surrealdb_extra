@@ -1,19 +1,25 @@
 mod assignment;
+mod data;
 mod explain;
 mod group;
 mod index_hint;
 mod order;
 mod order_by;
-mod r#return;
+mod projection;
+mod returning;
 mod selection;
+mod table_ref;
 mod target;
 
 pub(crate) use assignment::Assignment;
+pub(crate) use data::Data;
 pub(crate) use explain::Explain;
 pub use group::Group;
 pub(crate) use index_hint::IndexHint;
 pub use order::Order;
 pub(crate) use order_by::OrderBy;
-pub use r#return::Return;
+pub(crate) use projection::Projection;
+pub use returning::Returning;
 pub use selection::Selection;
+pub use table_ref::TableRef;
 pub use target::{IntoTargets, Target};

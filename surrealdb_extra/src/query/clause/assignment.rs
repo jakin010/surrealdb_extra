@@ -42,30 +42,32 @@ impl Assignment {
         Self::new(field, Operator::AddUnique, value)
     }
 
-    /// Writes the items joined with `, `, without `SET`.
+    /// Writes the items joined with `, `, without the clause keyword.
+    /// Errors name `clause`.
     pub(crate) fn render_all(
-        assignments: &[Self], writer: &mut SqlWriter,
+        assignments: &[Self], writer: &mut SqlWriter, clause: &'static str,
     ) -> Result<(), QueryError> {
         for (position, assignment) in assignments.iter().enumerate() {
             if position > 0 {
                 writer.push_str(", ");
             }
-            assignment.render(writer)?;
+            assignment.render(writer, clause)?;
         }
         Ok(())
     }
 
-    /// Writes the item, without `SET`.
-    pub(crate) fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
-        const CLAUSE: &str = "set";
-        self.field.render(writer, CLAUSE)?;
+    /// Writes the item, without the clause keyword. Errors name `clause`.
+    pub(crate) fn render(
+        &self, writer: &mut SqlWriter, clause: &'static str,
+    ) -> Result<(), QueryError> {
+        self.field.render(writer, clause)?;
         writer.push_str(match self.operator {
             Operator::Set => " = ",
             Operator::Add => " += ",
             Operator::Subtract => " -= ",
             Operator::AddUnique => " +?= ",
         });
-        self.value.render(writer, CLAUSE)
+        self.value.render(writer, clause)
     }
 
     fn new(field: impl Into<Field>, operator: Operator, value: impl IntoExpr) -> Self {
@@ -85,7 +87,7 @@ mod tests {
 
     fn built(assignment: &Assignment) -> Result<Query, QueryError> {
         let mut writer = SqlWriter::new();
-        assignment.render(&mut writer)?;
+        assignment.render(&mut writer, "set")?;
         Ok(writer.finish())
     }
 
@@ -118,6 +120,7 @@ mod tests {
         Assignment::render_all(
             &[Assignment::set("a", 1_i64), Assignment::set_add("b", 2_i64)],
             &mut writer,
+            "set",
         )
         .unwrap();
         assert_eq!(writer.finish().sql(), "a = $qb_0, b += $qb_1");
@@ -146,6 +149,25 @@ mod tests {
     fn an_empty_field_fails_naming_the_clause() {
         let error = built(&Assignment::set("", 1_i64)).unwrap_err();
         assert_eq!(error.to_string(), "empty field path in `set`");
+        let mut writer = SqlWriter::new();
+        let error = Assignment::set("", 1_i64)
+            .render(&mut writer, "on duplicate key update")
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "empty field path in `on duplicate key update`"
+        );
+        let mut writer = SqlWriter::new();
+        let error = Assignment::render_all(
+            &[Assignment::set("a", 1_i64), Assignment::set("", 2_i64)],
+            &mut writer,
+            "on duplicate key update",
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "empty field path in `on duplicate key update`"
+        );
     }
 
     #[test]

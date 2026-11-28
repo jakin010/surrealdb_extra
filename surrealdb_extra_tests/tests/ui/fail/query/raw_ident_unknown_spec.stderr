@@ -1,0 +1,5 @@
+error: unknown format spec `idnt` in `{x:idnt}`, expected `ident`: write `{x}` to bind `x` or `{x:ident}` to splice it as a name
+ --> tests/ui/fail/query/raw_ident_unknown_spec.rs:5:18
+  |
+5 |     let _ = raw!("INFO FOR TABLE {x:idnt}");
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^

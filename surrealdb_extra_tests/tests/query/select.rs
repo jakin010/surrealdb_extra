@@ -4,6 +4,7 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use surrealdb::types::{Datetime, RecordId, RecordIdKeyRange, Value};
 use surrealdb_extra::query::{Expr, Field, Group, Order, Query, Select, Selection};
+use surrealdb_extra::table::Table;
 
 use crate::embedded_db::{TestError, assert_variables, fetch, fresh, run};
 
@@ -752,6 +753,236 @@ fn omit_of_a_nested_field_leaves_the_rest_of_the_object() {
                 ("id", Value::from_t(person(1))),
                 ("name", text("a")),
             ])]
+        );
+        Ok(())
+    });
+}
+
+#[derive(Table)]
+#[table(name = "person")]
+struct Person;
+
+#[test]
+fn only_with_limit_one_renders_from_only_and_returns_one_object_not_an_array() {
+    run(async {
+        let db = fresh().await?;
+        db.query("CREATE person:1 SET name = 'a';").await?.check()?;
+        let query = Person::select_all().only().limit(1).build()?;
+        assert_eq!(query.sql(), "SELECT * FROM ONLY person LIMIT 1");
+        assert!(query.variables().is_empty(), "{query:?}");
+        let result: Value = fetch(&db, query).await?;
+        assert_eq!(
+            result,
+            object(&[("id", Value::from_t(person(1))), ("name", text("a"))])
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn only_renders_in_grammar_order_whatever_the_call_order_and_once_when_repeated() {
+    let expected = "SELECT * FROM ONLY person LIMIT 1";
+    let only_first = Person::select_all().only().limit(1).build().unwrap();
+    let only_last = Person::select_all().limit(1).only().build().unwrap();
+    let repeated = Person::select_all().only().limit(1).only().build().unwrap();
+    let after_from_only = Select::all()
+        .from_only("person")
+        .only()
+        .limit(1)
+        .build()
+        .unwrap();
+    for query in [only_first, only_last, repeated, after_from_only] {
+        assert_eq!(query.sql(), expected);
+    }
+}
+
+#[test]
+fn only_over_several_rows_builds_and_the_database_rejects_it() {
+    run(async {
+        let db = fresh().await?;
+        db.query("CREATE person:1; CREATE person:2;")
+            .await?
+            .check()?;
+        let query = Person::select_all().only().build()?;
+        assert_eq!(query.sql(), "SELECT * FROM ONLY person");
+        let error = fetch::<Value>(&db, query)
+            .await
+            .err()
+            .ok_or("ONLY over two rows didn't fail")?
+            .to_string();
+        assert!(
+            error.contains("Expected a single result output when using the ONLY keyword"),
+            "{error}"
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn a_graph_path_target_selects_the_reached_records_and_numbers_the_condition_after_it() {
+    run(async {
+        let db = liking().await?;
+        let query = Select::value(Field::new("name"))
+            .from(
+                Expr::value(named("alice"))
+                    .outgoing("likes")
+                    .outgoing("person"),
+            )
+            .condition(Expr::field("name").ne("bob"))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT VALUE name FROM $qb_0->likes->person WHERE name != $qb_1"
+        );
+        assert_variables(&query, &[link("alice"), text("bob")]);
+        let names: Vec<String> = fetch(&db, query).await?;
+        assert_eq!(names, vec!["carol".to_string()]);
+
+        let likers = Select::value(Field::new("name"))
+            .from(
+                Expr::value(named("carol"))
+                    .incoming("likes")
+                    .incoming("person"),
+            )
+            .order(Order::by("name").desc())
+            .build()?;
+        assert_eq!(
+            likers.sql(),
+            "SELECT VALUE name FROM $qb_0<-likes<-person ORDER BY name DESC"
+        );
+        assert_variables(&likers, &[link("carol")]);
+        let names: Vec<String> = fetch(&db, likers).await?;
+        assert_eq!(names, vec!["bob".to_string(), "alice".to_string()]);
+        Ok(())
+    });
+}
+
+/// Codes `v1`, `v2`, `v3`, `v9`, `v10` and names `adam`, `Bea`, `carl`,
+/// `éli`, `fred`, so that plain text order differs from each modified order.
+async fn items() -> Result<Surreal<Db>, TestError> {
+    let db = fresh().await?;
+    db.query(
+        "CREATE item:1 SET code = 'v10', name = 'Bea';
+         CREATE item:2 SET code = 'v9', name = 'adam';
+         CREATE item:3 SET code = 'v2', name = 'éli';
+         CREATE item:4 SET code = 'v1', name = 'carl';
+         CREATE item:5 SET code = 'v3', name = 'fred';",
+    )
+    .await?
+    .check()?;
+    Ok(db)
+}
+
+async fn ordered(
+    db: &Surreal<Db>, field: &str, order: Order, expected_sql: &str,
+) -> Result<Vec<String>, TestError> {
+    let query = Select::value(Field::new(field))
+        .from("item")
+        .order(order)
+        .build()?;
+    assert_eq!(query.sql(), expected_sql);
+    assert!(query.variables().is_empty(), "{query:?}");
+    fetch(db, query).await
+}
+
+#[test]
+fn order_numeric_collate_and_a_function_each_sort_differently_from_plain_order() {
+    run(async {
+        let db = items().await?;
+        let strings = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_string()).collect()
+        };
+        assert_eq!(
+            ordered(
+                &db,
+                "code",
+                Order::by("code").asc(),
+                "SELECT VALUE code FROM item ORDER BY code ASC"
+            )
+            .await?,
+            strings(&["v1", "v10", "v2", "v3", "v9"])
+        );
+        assert_eq!(
+            ordered(
+                &db,
+                "code",
+                Order::by("code").numeric().asc(),
+                "SELECT VALUE code FROM item ORDER BY code NUMERIC ASC"
+            )
+            .await?,
+            strings(&["v1", "v2", "v3", "v9", "v10"])
+        );
+        assert_eq!(
+            ordered(
+                &db,
+                "code",
+                Order::by("code").desc().numeric(),
+                "SELECT VALUE code FROM item ORDER BY code NUMERIC DESC"
+            )
+            .await?,
+            strings(&["v10", "v9", "v3", "v2", "v1"])
+        );
+        assert_eq!(
+            ordered(
+                &db,
+                "name",
+                Order::by("name").asc(),
+                "SELECT VALUE name FROM item ORDER BY name ASC"
+            )
+            .await?,
+            strings(&["Bea", "adam", "carl", "fred", "éli"])
+        );
+        assert_eq!(
+            ordered(
+                &db,
+                "name",
+                Order::by("name").collate().asc(),
+                "SELECT VALUE name FROM item ORDER BY name COLLATE ASC"
+            )
+            .await?,
+            strings(&["adam", "Bea", "carl", "éli", "fred"])
+        );
+        assert_eq!(
+            ordered(
+                &db,
+                "name",
+                Order::function("string::lowercase", [Expr::field("name")]).asc(),
+                "SELECT VALUE name FROM item ORDER BY string::lowercase(name) ASC"
+            )
+            .await?,
+            strings(&["adam", "Bea", "carl", "fred", "éli"])
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn split_over_a_filtered_table_splits_before_order_start_and_limit() {
+    run(async {
+        let db = seeded().await?;
+        let query = Select::fields(["name", "emails"])
+            .from("person")
+            .condition(Expr::field("age").lt(22))
+            .split(["emails"])
+            .order(Order::by("emails").desc())
+            .order(Order::by("name").asc())
+            .limit(3)
+            .start(1)
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT name, emails FROM person WHERE age < $qb_0 SPLIT emails \
+             ORDER BY emails DESC, name ASC LIMIT 3 START 1"
+        );
+        assert_variables(&query, &[int(22)]);
+        let result: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(
+            result,
+            vec![
+                object(&[("emails", text("b@x")), ("name", text("p02"))]),
+                object(&[("emails", text("b@x")), ("name", text("p03"))]),
+                object(&[("emails", text("a@x")), ("name", text("p01"))]),
+            ]
         );
         Ok(())
     });

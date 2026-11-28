@@ -1,9 +1,11 @@
+use std::time::Duration;
+
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
-use surrealdb::types::{RecordId, SurrealValue, Value};
+use surrealdb::types::{RecordId, SurrealValue, Value, object};
 use surrealdb_extra::query::{
-    Block, Create, Expr, If, IfCondition, IfElse, Query, QueryError, Select, Selection, Throw,
-    Update,
+    Batch, Block, Break, Continue, Create, Delete, Expr, For, If, IfCondition, IfElse, Insert, Let,
+    Query, QueryError, Relate, Return, Select, Selection, Sleep, Throw, Update, Upsert,
 };
 
 use crate::embedded_db::{TestError, assert_variables, fetch, fresh, run, select_value};
@@ -299,7 +301,7 @@ fn an_error_in_a_branch_is_the_build_error() {
         .build()
         .unwrap_err();
     assert!(
-        matches!(&error, QueryError::ReservedPrefix { name, .. } if name == "qb_0"),
+        matches!(&error, QueryError::ReservedPrefix { name, prefix, .. } if name == "qb_0" && prefix == "qb_"),
         "{error}"
     );
 }
@@ -438,6 +440,177 @@ fn a_throw_message_built_with_string_concat_reaches_the_error() {
             error.contains("An error occurred: email taken@example.com is taken"),
             "{error}"
         );
+        Ok(())
+    });
+}
+
+fn gone_or_delete_then_done() -> IfElse {
+    If::when(Expr::param("found").is_none())
+        .then(Expr::inline("gone"))
+        .otherwise(
+            Block::new()
+                .statement(Delete::new(Expr::param("record")))
+                .value("done"),
+        )
+}
+
+/// `$found` and `$record` set by `LET`, then the `IF`: gives the `IF`'s
+/// value and the persons left.
+async fn gone_or_done(db: &Surreal<Db>, found: Expr) -> Result<(Value, Value), TestError> {
+    let query = Batch::new()
+        .statement(Let::new("found", found))
+        .statement(Let::new("record", RecordId::new("person", "a")))
+        .statement(gone_or_delete_then_done())
+        .build()?;
+    let (sql, variables) = query.into_parts();
+    let value: Value = db.query(sql).bind(variables).await?.check()?.take(2)?;
+    let persons: Value = select_value(db, "SELECT VALUE id FROM person ORDER BY id").await?;
+    Ok((value, persons))
+}
+
+#[test]
+fn a_branch_ending_in_a_value_renders_the_value_last() {
+    let query = gone_or_delete_then_done().build().unwrap();
+    assert_eq!(
+        query.sql(),
+        "IF $found IS NONE { 'gone' } ELSE { DELETE $record; $qb_0 }"
+    );
+    assert_variables(&query, &["done".into_value()]);
+}
+
+#[test]
+fn a_branch_ending_in_a_value_returns_gone_for_none_and_deletes_then_returns_done_otherwise() {
+    run(async {
+        let db = seeded().await?;
+        let (value, persons) = gone_or_done(&db, Expr::none()).await?;
+        assert_eq!(value, "gone".into_value());
+        assert_eq!(
+            persons,
+            vec![RecordId::new("person", "a"), RecordId::new("person", "b")].into_value()
+        );
+
+        let (value, persons) = gone_or_done(&db, Expr::value(true)).await?;
+        assert_eq!(value, "done".into_value());
+        assert_eq!(persons, vec![RecordId::new("person", "b")].into_value());
+        Ok(())
+    });
+}
+
+#[test]
+fn a_block_of_one_value_renders_it_bound_and_returns_it() {
+    run(async {
+        let query = If::when(true).then(Block::new().value(1_i64)).build()?;
+        assert_eq!(query.sql(), "IF $qb_0 { $qb_1 }");
+        assert_variables(&query, &[true.into_value(), 1_i64.into_value()]);
+        let db = fresh().await?;
+        let value: i64 = fetch(&db, query).await?;
+        assert_eq!(value, 1);
+        Ok(())
+    });
+}
+
+#[test]
+fn values_and_statements_in_a_block_run_in_call_order_and_the_last_is_its_value() {
+    run(async {
+        let block = Block::new()
+            .value("first")
+            .statement(Create::new(RecordId::new("log", "one")))
+            .value(2_i64)
+            .statement(Update::new(account()).set("seen", true))
+            .value("last");
+        let query = If::when(true).then(block).build()?;
+        assert_eq!(
+            query.sql(),
+            "IF $qb_0 { $qb_1; CREATE $qb_2; $qb_3; UPDATE $qb_4 SET seen = $qb_5; $qb_6 }"
+        );
+        let db = seeded().await?;
+        let value: String = fetch(&db, query).await?;
+        assert_eq!(value, "last");
+        let seen: bool = select_value(&db, "SELECT VALUE seen FROM ONLY account:one").await?;
+        assert!(seen);
+        let logs: Vec<RecordId> = select_value(&db, "SELECT VALUE id FROM log").await?;
+        assert_eq!(logs, vec![RecordId::new("log", "one")]);
+        Ok(())
+    });
+}
+
+#[test]
+fn every_new_statement_runs_in_an_if_block_and_the_return_is_its_value() {
+    run(async {
+        let person = |key: &str| RecordId::new("person", key);
+        let block = Block::new()
+            .statement(Upsert::new(person("c")).set("n", 1_i64))
+            .statement(Insert::into("person").value(Expr::object([("id", person("d"))])))
+            .statement(Relate::new(person("c"), "knows", person("d")).set("year", 2020_i64))
+            .statement(For::new(
+                "n",
+                vec![1_i64, 2, 3, 4],
+                Block::new()
+                    .statement(If::when(Expr::param("n").eq(2_i64)).then(Continue))
+                    .statement(If::when(Expr::param("n").eq(4_i64)).then(Break))
+                    .statement(Create::new("log").set("v", Expr::param("n"))),
+            ))
+            .statement(Sleep::new(Duration::from_millis(1)))
+            .statement(Return::new("done"));
+        let query = If::when(true).then(block).build()?;
+        assert_eq!(
+            query.sql(),
+            "IF $qb_0 { UPSERT $qb_1 SET n = $qb_2; INSERT INTO person { id: $qb_3 }; \
+             RELATE $qb_4->knows->$qb_5 SET year = $qb_6; \
+             FOR $n IN $qb_7 { IF $n = $qb_8 { CONTINUE }; IF $n = $qb_9 { BREAK }; \
+             CREATE log SET v = $n }; SLEEP 1ms; RETURN $qb_10 }"
+        );
+        assert_variables(
+            &query,
+            &[
+                true.into_value(),
+                person("c").into_value(),
+                1_i64.into_value(),
+                person("d").into_value(),
+                person("c").into_value(),
+                person("d").into_value(),
+                2020_i64.into_value(),
+                vec![1_i64, 2, 3, 4].into_value(),
+                2_i64.into_value(),
+                4_i64.into_value(),
+                "done".into_value(),
+            ],
+        );
+
+        let db = seeded().await?;
+        let value: String = fetch(&db, query).await?;
+        assert_eq!(value, "done");
+        let n: i64 = select_value(&db, "SELECT VALUE n FROM ONLY person:c").await?;
+        assert_eq!(n, 1);
+        let edges: Vec<Value> =
+            select_value(&db, "SELECT VALUE [in, out, year] FROM knows").await?;
+        assert_eq!(
+            edges,
+            vec![
+                vec![
+                    person("c").into_value(),
+                    person("d").into_value(),
+                    2020_i64.into_value()
+                ]
+                .into_value()
+            ]
+        );
+        let logged: Vec<i64> = select_value(&db, "SELECT VALUE v FROM log ORDER BY v").await?;
+        assert_eq!(logged, vec![1, 3]);
+        Ok(())
+    });
+}
+
+#[test]
+fn an_object_value_in_a_block_renders_bare_and_the_if_returns_it() {
+    run(async {
+        let query = If::when(true)
+            .then(Block::new().value(Expr::object([("a", 1_i64)])))
+            .build()?;
+        assert_eq!(query.sql(), "IF $qb_0 { { a: $qb_1 } }");
+        assert_variables(&query, &[true.into_value(), 1_i64.into_value()]);
+        let value: Value = fetch(&fresh().await?, query).await?;
+        assert_eq!(value, Value::Object(object! { a: 1_i64 }));
         Ok(())
     });
 }

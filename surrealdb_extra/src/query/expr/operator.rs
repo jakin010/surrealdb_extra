@@ -1,6 +1,8 @@
 /// A binary operator of an [`Expr`](super::Expr).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operator {
+    NullishOr,
+    TruthyOr,
     Or,
     And,
     Eq,
@@ -31,6 +33,8 @@ pub(crate) enum Operator {
 impl Operator {
     pub(crate) fn text(self) -> &'static str {
         match self {
+            Self::NullishOr => "??",
+            Self::TruthyOr => "?:",
             Self::Or => "OR",
             Self::And => "AND",
             Self::Eq => "=",
@@ -59,12 +63,13 @@ impl Operator {
         }
     }
 
-    /// How tightly the operator binds, from 1 (`OR`) to 6 (`*`, `/`), as the
-    /// SurrealDB 4.0 parser's `BINARY_BP` orders them. `@@` parses at the
-    /// level of `=` but the parser's chain check treats it as level 4, as
-    /// this does.
+    /// How tightly the operator binds, from 0 (`??`, `?:`) to 6 (`*`, `/`),
+    /// as the SurrealDB 4.0 parser's `BINARY_BP` orders them. `@@` parses at
+    /// the level of `=` but the parser's chain check treats it as level 4,
+    /// as this does.
     pub(crate) fn level(self) -> u8 {
         match self {
+            Self::NullishOr | Self::TruthyOr => 0,
             Self::Or => 1,
             Self::And => 2,
             Self::Eq | Self::Ne | Self::Is | Self::IsNot => 3,
@@ -97,7 +102,16 @@ impl Operator {
     /// Whether a right-nested chain of this operator renders without
     /// parentheses: `a AND (b AND c)` as `a AND b AND c`.
     pub(crate) fn chains_flat(self) -> bool {
-        matches!(self, Self::Or | Self::And | Self::Add | Self::Mul)
+        matches!(
+            self,
+            Self::NullishOr | Self::TruthyOr | Self::Or | Self::And | Self::Add | Self::Mul
+        )
+    }
+
+    /// `??` and `?:` share a level but are different operators: one inside
+    /// the other is grouped on either side, `(a ?? b) ?: c`.
+    pub(crate) fn mixes_with(self, other: Self) -> bool {
+        self != other && self.level() == 0 && other.level() == 0
     }
 }
 
@@ -108,6 +122,8 @@ mod tests {
     #[test]
     fn levels_follow_the_parser_from_loosest_to_tightest() {
         let levels = [
+            (Operator::NullishOr, 0),
+            (Operator::TruthyOr, 0),
             (Operator::Or, 1),
             (Operator::And, 2),
             (Operator::Eq, 3),
@@ -145,12 +161,29 @@ mod tests {
     }
 
     #[test]
-    fn only_and_or_plus_and_times_chain_flat() {
-        for operator in [Operator::Or, Operator::And, Operator::Add, Operator::Mul] {
+    fn only_the_fallbacks_and_or_plus_and_times_chain_flat() {
+        for operator in [
+            Operator::NullishOr,
+            Operator::TruthyOr,
+            Operator::Or,
+            Operator::And,
+            Operator::Add,
+            Operator::Mul,
+        ] {
             assert!(operator.chains_flat(), "{operator:?}");
         }
         for operator in [Operator::Sub, Operator::Div, Operator::Eq, Operator::Lt] {
             assert!(!operator.chains_flat(), "{operator:?}");
         }
+    }
+
+    #[test]
+    fn only_nullish_or_and_truthy_or_mix_with_each_other() {
+        assert!(Operator::NullishOr.mixes_with(Operator::TruthyOr));
+        assert!(Operator::TruthyOr.mixes_with(Operator::NullishOr));
+        assert!(!Operator::NullishOr.mixes_with(Operator::NullishOr));
+        assert!(!Operator::TruthyOr.mixes_with(Operator::TruthyOr));
+        assert!(!Operator::NullishOr.mixes_with(Operator::Or));
+        assert!(!Operator::Or.mixes_with(Operator::And));
     }
 }

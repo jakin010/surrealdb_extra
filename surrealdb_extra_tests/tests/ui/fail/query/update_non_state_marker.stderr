@@ -11,7 +11,7 @@ error[E0277]: the trait bound `std::string::String: DataState` is not satisfied
             NoData
             Unset
 note: required by a bound in `surrealdb_extra::query::Update`
- --> $WORKSPACE/surrealdb_extra/src/query/update.rs
+ --> $WORKSPACE/surrealdb_extra/src/query/statement/update.rs
   |
   | pub struct Update<D: DataState = NoData> {
   |                      ^^^^^^^^^ required by this bound in `Update`

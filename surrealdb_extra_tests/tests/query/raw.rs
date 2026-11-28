@@ -2,7 +2,7 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb::types::{Duration, RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
-    Batch, Expr, Field, Order, Query, QueryError, Raw, Select, Selection, Update, raw,
+    Batch, Expr, Field, Order, Query, QueryError, Raw, Select, Selection, Update, escape_name, raw,
 };
 use surrealdb_extra::table::Table;
 
@@ -364,4 +364,136 @@ fn a_table_shortcut_as_an_in_subquery_matches_its_records() {
         assert_eq!(names, ["ann", "cid"]);
         Ok(())
     });
+}
+
+#[test]
+fn an_ident_placeholder_splices_the_name_and_binds_nothing() {
+    let table = "person";
+    let query = raw!("INFO FOR TABLE {table:ident}").build().unwrap();
+    assert_eq!(query.sql(), "INFO FOR TABLE person");
+    assert!(query.variables().is_empty());
+    assert_eq!(table, "person");
+}
+
+#[test]
+fn ident_placeholders_escape_as_escape_name_does() {
+    for name in ["user-archive", "value", "a`b", "person"] {
+        let query = raw!("SELECT * FROM {name:ident}").build().unwrap();
+        assert_eq!(query.sql(), format!("SELECT * FROM {}", escape_name(name)));
+    }
+    let keyword = String::from("value");
+    let query = raw!("{keyword:ident}").build().unwrap();
+    assert_eq!(query.sql(), "`value`");
+    assert_eq!(keyword, "value");
+}
+
+#[test]
+fn an_ident_placeholder_takes_a_named_argument_of_any_str_type() {
+    let name = String::from("user-archive");
+    let query = raw!("INFO FOR TABLE {t:ident}", t = name).build().unwrap();
+    assert_eq!(query.sql(), "INFO FOR TABLE `user-archive`");
+
+    let query = raw!("INFO FOR TABLE {t:ident}", t = Team::TABLE_NAME)
+        .build()
+        .unwrap();
+    assert_eq!(query.sql(), "INFO FOR TABLE team");
+}
+
+#[test]
+fn ident_and_bound_placeholders_mix_in_one_text() {
+    let table = "user-archive";
+    let field = "name";
+    let name = "Ana";
+    let query = raw!(
+        "SELECT * FROM {table:ident} WHERE {field:ident} = {name} AND {table:ident}.x = {limit}",
+        limit = 3_i64
+    )
+    .build()
+    .unwrap();
+    assert_eq!(
+        query.sql(),
+        "SELECT * FROM `user-archive` WHERE name = $name AND `user-archive`.x = $limit"
+    );
+    assert_eq!(query.variables().len(), 2);
+    assert_eq!(query.variables().get("name"), Some(&"Ana".into_value()));
+
+    let x = String::from("label");
+    let query = raw!("{x:ident} = {x}").build().unwrap();
+    assert_eq!(query.sql(), "label = $x");
+    assert_eq!(query.variables().get("x"), Some(&"label".into_value()));
+}
+
+#[test]
+fn a_named_argument_spliced_and_bound_is_evaluated_once() {
+    let mut calls = 0;
+    let mut next = || {
+        calls += 1;
+        String::from("person")
+    };
+    let query = raw!("{t:ident} {t} {t:ident}", t = next()).build().unwrap();
+    assert_eq!(query.sql(), "person $t person");
+    assert_eq!(query.variables().get("t"), Some(&"person".into_value()));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn an_empty_ident_name_fails_to_build_naming_raw() {
+    let table = "";
+    let error = raw!("INFO FOR TABLE {table:ident}").build().unwrap_err();
+    assert!(
+        matches!(&error, QueryError::EmptyName { clause: "raw", .. }),
+        "{error:?}"
+    );
+    assert_eq!(error.to_string(), "empty name in `raw`");
+    assert!(matches!(
+        as_statement(raw!("INFO FOR TABLE {table:ident}")),
+        Err(QueryError::EmptyName { clause: "raw", .. })
+    ));
+}
+
+#[test]
+fn ident_placeholders_run_on_the_database() {
+    run(async {
+        let db = fresh().await?;
+        db.query("DEFINE TABLE person; DEFINE TABLE `user-archive`; DEFINE TABLE `value`;")
+            .await?
+            .check()?;
+
+        let table = "person";
+        let query = raw!("INFO FOR TABLE {table:ident}").build()?;
+        assert_eq!(query.sql(), "INFO FOR TABLE person");
+        let info: Value = fetch(&db, query).await?;
+        let expected: Value = select_value(&db, "INFO FOR TABLE person").await?;
+        assert_eq!(info, expected);
+
+        for table in ["user-archive", "value"] {
+            let name = "Ana";
+            let created: Vec<Value> = fetch(
+                &db,
+                as_statement(raw!(
+                    "CREATE {table:ident} SET name = {name} RETURN VALUE name"
+                ))?,
+            )
+            .await?;
+            assert_eq!(created, vec!["Ana".into_value()]);
+            let names: Vec<Value> = fetch(
+                &db,
+                as_statement(raw!("SELECT VALUE name FROM {table:ident}"))?,
+            )
+            .await?;
+            assert_eq!(names, vec!["Ana".into_value()]);
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn an_ident_named_argument_may_borrow_a_temporary() {
+    let query = raw!(
+        "INFO FOR TABLE {t:ident}",
+        t = String::from("person").as_str()
+    )
+    .build()
+    .unwrap();
+    assert_eq!(query.sql(), "INFO FOR TABLE person");
 }

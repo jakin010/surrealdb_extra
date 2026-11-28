@@ -13,8 +13,11 @@ and the docs on docs.rs; add a section here per audience as docs appear.
 - The query builder (`surrealdb_extra/src/query/`, the `query` and
   `surrealdb` features): the [README](../README.md) and the `query` module
   docs show how to use it; [Project context](workflow/project-context.md)
-  gives the layout of the module, the bench crate `surrealdb_extra_bench/`
-  and the tests in `surrealdb_extra_tests/tests/query/`.
+  gives the layout of the module (every statement in `query/statement/`,
+  clauses such as `Returning` and `TableRef` in `query/clause/`,
+  `BuildOptions`, `GraphStep`, `TopLevelStatement`), `IntoRecordKey` in
+  `table/`, the bench crate `surrealdb_extra_bench/` and the tests in
+  `surrealdb_extra_tests/tests/query/`.
 
 ## Planning and building features: `workflow/`
 

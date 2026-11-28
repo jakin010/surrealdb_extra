@@ -19,7 +19,7 @@ surrealdb_extra = "0.14"
 | `table` | yes | The `Table` trait and `#[derive(Table)]` |
 | `repr` | no | `#[derive(SurrealValueRepr)]` for integer enums |
 | `query` | no | The query builder; no new dependency |
-| `surrealdb` | no | The builders' `db` methods; turns on `query` and adds the `surrealdb` 4.0 dependency, without its default features |
+| `surrealdb` | no | The builders' `db` and `db_transaction` methods; turns on `query` and adds the `surrealdb` 4.0 dependency, without its default features |
 
 ## Table
 
@@ -72,7 +72,7 @@ assert_eq!(Status::kind_of().to_sql(), "0 | 1 | 7");
 
 ## Query builder (`query` feature)
 
-The builders in `surrealdb_extra::query` render SurrealQL text together with the variables to bind with it. Every value you pass where a value goes is bound as a variable (`$qb_0`, `$qb_1`, ...), not written into the text, so user input can't change the query. The exceptions are written as text: `NONE` and `NULL` as keywords, the `LIMIT`, `START` and `TIMEOUT` amounts, and values you pass to `Expr::inline`.
+The builders in `surrealdb_extra::query` render SurrealQL text together with the variables to bind with it. Every value you pass where a value goes is bound as a variable (`$qb_0`, `$qb_1`, ...), not written into the text, so user input can't change the query. The exceptions are written as text: `NONE` and `NULL` as keywords, the `LIMIT`, `START` and `TIMEOUT` amounts, the `SLEEP` duration, values you pass to `Expr::inline`, and every value under `BuildOptions::inline_trusted_values` (see [Build options](#build-options)).
 
 ```rust
 use surrealdb_extra::query::{Create, Expr, Select};
@@ -125,6 +125,183 @@ let ids = Person::select_value(Field::new("id")).build().unwrap();
 assert_eq!(ids.sql(), "SELECT VALUE id FROM person");
 ```
 
+### Writing records
+
+`Upsert` has the methods of `Update`. On a table target, a `WHERE` that matches nothing creates one record. A record id that doesn't exist is created, and an existing record that fails the `WHERE` is left unchanged.
+
+```rust
+use std::time::Duration;
+
+use surrealdb_extra::query::{Returning, Upsert};
+use surrealdb_extra::types::RecordId;
+
+let query = Upsert::new(RecordId::new("person", "tobie"))
+    .set("name", "Tobie")
+    .set_add("visits", 1)
+    .returning(Returning::After)
+    .timeout(Duration::from_secs(2))
+    .build()
+    .unwrap();
+assert_eq!(query.sql(), "UPSERT $qb_0 SET name = $qb_1, visits += $qb_2 RETURN AFTER TIMEOUT 2s");
+```
+
+`Insert` takes one value (an object or an array of objects) or rows of `VALUES`. In `ON DUPLICATE KEY UPDATE`, `$input` is the document being inserted.
+
+```rust
+use surrealdb_extra::query::{Expr, Insert, Returning};
+use surrealdb_extra::types::object;
+
+let query = Insert::into("person")
+    .value(vec![object! { id: 1, name: "Tobie" }, object! { id: 2, name: "Jaime" }])
+    .on_duplicate_set_add("visits", 1)
+    .on_duplicate_set("name", Expr::param("input").part("name"))
+    .returning(Returning::After)
+    .build()
+    .unwrap();
+assert_eq!(
+    query.sql(),
+    "INSERT INTO person $qb_0 ON DUPLICATE KEY UPDATE visits += $qb_1, name = $input.name RETURN AFTER"
+);
+
+let query = Insert::into("person")
+    .fields(["id", "name"])
+    .values([Expr::value(1), Expr::value("Tobie")])
+    .values([Expr::value(2), Expr::value("Jaime")])
+    .ignore()
+    .build()
+    .unwrap();
+assert_eq!(query.sql(), "INSERT IGNORE INTO person (id, name) VALUES ($qb_0, $qb_1), ($qb_2, $qb_3)");
+```
+
+`Relate` creates an edge from one record to another. The ends and the edge take a record, a parameter or a subquery.
+
+```rust
+use surrealdb_extra::query::{Expr, Relate, Returning, Select};
+use surrealdb_extra::types::RecordId;
+
+let query = Relate::new(RecordId::new("person", "tobie"), "likes", RecordId::new("article", 1))
+    .set("rating", 5)
+    .returning(Returning::After)
+    .build()
+    .unwrap();
+assert_eq!(query.sql(), "RELATE $qb_0->likes->$qb_1 SET rating = $qb_2 RETURN AFTER");
+
+let query = Relate::new(
+    Expr::param("user").part("id"),
+    "likes",
+    Select::value(Expr::field("id")).from("article"),
+)
+.build()
+.unwrap();
+assert_eq!(query.sql(), "RELATE ($user.id)->likes->(SELECT VALUE id FROM article)");
+```
+
+### Control flow
+
+`For` loops over an array, with `Break` and `Continue` in its body. `Return` gives a value and `Sleep` pauses.
+
+```rust
+use std::time::Duration;
+
+use surrealdb_extra::query::{Block, Break, Continue, Create, Expr, For, If, Return, Sleep};
+use surrealdb_extra::types::RecordId;
+
+let query = For::new(
+    "n",
+    vec![1, 2, 3, 4],
+    Block::new()
+        .statement(If::when(Expr::param("n").eq(2)).then(Continue))
+        .statement(If::when(Expr::param("n").eq(4)).then(Break))
+        .statement(Create::new("counter").set("amount", Expr::param("n"))),
+)
+.build()
+.unwrap();
+assert_eq!(
+    query.sql(),
+    "FOR $n IN $qb_0 { IF $n = $qb_1 { CONTINUE }; IF $n = $qb_2 { BREAK }; \
+     CREATE counter SET amount = $n }"
+);
+
+let query = Return::new(RecordId::new("person", 1)).fetch(["friend"]).build().unwrap();
+assert_eq!(query.sql(), "RETURN $qb_0 FETCH friend");
+
+let query = Sleep::new(Duration::from_millis(500)).build().unwrap();
+assert_eq!(query.sql(), "SLEEP 500ms");
+```
+
+At the top level of a batch, `RETURN` is one more result and later statements still run. In an `IF` block it ends the block with its value, and in a `FOR` body it stops the loop.
+
+### Live queries
+
+`Live` watches a table and `Kill` stops a live query by its id. They build on their own, or go at the top level of a `Batch` or a `Transaction`, but not inside a block or a subquery.
+
+```rust
+use surrealdb_extra::query::{Expr, Kill, Live, Selection};
+use surrealdb_extra::types::Uuid;
+
+let query = Live::fields([Selection::field("name")])
+    .from("person")
+    .condition(Expr::field("age").gte(18))
+    .fetch(["friend"])
+    .build()
+    .unwrap();
+assert_eq!(query.sql(), "LIVE SELECT name FROM person WHERE age >= $qb_0 FETCH friend");
+
+let query = Kill::new(Uuid::nil()).build().unwrap();
+assert_eq!(query.sql(), "KILL $qb_0");
+```
+
+The table must exist when `LIVE` runs. A parameter must hold a table, as `type::table('person')` gives; a string fails.
+
+### More expressions
+
+`Expr::object` and `Expr::call` build objects and function calls, `nullish_or` writes `??`, and `GraphStep` gives a graph step a condition, a limit or an alias.
+
+```rust
+use std::time::Duration;
+
+use surrealdb_extra::query::{Expr, Field, GraphStep};
+
+let query = Expr::object([
+    ("code_hash", Expr::function("crypto::sha256", [Expr::param("code")])),
+    ("expires_at", Expr::call("time::now") + Expr::inline(Duration::from_secs(600))),
+])
+.build()
+.unwrap();
+assert_eq!(query.sql(), "{ code_hash: crypto::sha256($code), expires_at: time::now() + 10m }");
+
+let query = Expr::field("recovery_key_secret").nullish_or(1).build().unwrap();
+assert_eq!(query.sql(), "recovery_key_secret ?? $qb_0");
+
+let path = Field::graph()
+    .outgoing(GraphStep::from("manages").condition(Expr::field("role").eq("owner")))
+    .outgoing("profile")
+    .part("username");
+let query = Expr::from(path).build().unwrap();
+assert_eq!(query.sql(), "->(manages WHERE role = $qb_0)->profile.username");
+```
+
+### Build options
+
+`build_with` takes `BuildOptions`. A prefix names the generated variables, so fragments built on their own don't clash. `inline_trusted_values` writes every value into the text instead of binding it: never use it with user input.
+
+```rust
+use surrealdb_extra::query::{BuildOptions, Create, Expr};
+use surrealdb_extra::types::RecordId;
+
+let fragment = Expr::field("age")
+    .gte(18)
+    .build_with(BuildOptions::new().prefix("adult"))
+    .unwrap();
+assert_eq!(fragment.sql(), "age >= $adult_0");
+
+let seed = Create::new(RecordId::new("person", "tobie"))
+    .set("name", "Tobie")
+    .build_with(BuildOptions::new().inline_trusted_values())
+    .unwrap();
+assert_eq!(seed.sql(), "CREATE person:tobie SET name = 'Tobie'");
+```
+
 ### Transactions and batches
 
 `Transaction::begin()` takes statements and ends with `commit()` or `cancel()`. The statements share one variable numbering, so their values never clash.
@@ -153,7 +330,7 @@ assert_eq!(
 For SurrealQL the builder doesn't cover, `raw!` takes a `format!`-like text whose placeholders become bound variables, never text:
 
 ```rust
-use surrealdb_extra::query::{Expr, Raw, Select, raw};
+use surrealdb_extra::query::{Expr, Raw, Select, escape_name, raw};
 use surrealdb_extra::types::Duration;
 
 let max_age = Duration::from_secs(60);
@@ -167,6 +344,12 @@ assert_eq!(query.sql(), "SELECT * FROM person WHERE updated_at > (time::now() - 
 // SurrealQL's own braces are written `{{` and `}}`:
 let name = "Tobie";
 let document: Raw = raw!("{{ name: {name} }}");
+
+// A name spliced with `:ident` is escaped as the builders escape names:
+let table = "user-archive";
+let info = raw!("INFO FOR TABLE {table:ident}").build().unwrap();
+assert_eq!(info.sql(), "INFO FOR TABLE `user-archive`");
+assert_eq!(escape_name("user-archive"), "`user-archive`");
 ```
 
 ### Running a query (`surrealdb` feature)
@@ -175,7 +358,8 @@ With the `surrealdb` feature, every builder and `Query` has a `db` method that g
 
 ```rust,no_run
 use surrealdb::{Connection, Surreal};
-use surrealdb_extra::query::{Expr, Select};
+use surrealdb_extra::query::{Expr, Select, Update};
+use surrealdb_extra::types::RecordId;
 
 async fn adult_names<C: Connection>(db: &Surreal<C>) -> surrealdb::Result<Vec<String>> {
     let query = Select::value(Expr::field("name"))
@@ -190,13 +374,23 @@ async fn run_built<C: Connection>(db: &Surreal<C>) -> surrealdb::Result<()> {
     built.db(db).await?.check()?;
     Ok(())
 }
+
+async fn pay<C: Connection>(db: &Surreal<C>) -> surrealdb::Result<()> {
+    let transaction = db.clone().begin().await?;
+    let query = Update::new(RecordId::new("account", "tobie")).set_subtract("balance", 100);
+    query.db_transaction(&transaction)?.await?.check()?;
+    transaction.commit().await?;
+    Ok(())
+}
 ```
+
+`db_transaction` runs a builder inside an SDK transaction the same way.
 
 ### Good to know
 
 - **`NONE` and `NULL`:** `NONE` is no value (the field is absent), `NULL` an explicit empty value. A field set to `NULL` doesn't match `IS NONE`, and an absent field doesn't match `IS NULL`. `None::<T>` renders `NONE`.
 - **`ONLY`:** `ONLY` with several targets, or with a target that gives several rows, builds; SurrealDB fails at run time.
-- **Chaining built queries:** every query built on its own numbers its values from `$qb_0`, so two built queries chained on one SDK call bind one value over the other. Put the builders in one `Batch` instead.
+- **Chaining built queries:** every query built on its own numbers its values from `$qb_0`, so two built queries chained on one SDK call bind one value over the other. Put the builders in one `Batch` instead, or give each its own `BuildOptions::prefix`.
 - **Logging:** `Debug` of a query or a builder shows each bound value as `<redacted>`. A value inlined with `Expr::inline` is part of the SQL text and does show, so never inline a secret.
 
 ```rust

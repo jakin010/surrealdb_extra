@@ -53,6 +53,68 @@ fn none_and_null_render_as_keywords_and_fit_their_kinds() {
 }
 
 #[test]
+fn compound_kinds_render_as_surrealql_and_coerce_on_the_database() {
+    run(async {
+        let db = fresh().await?;
+        db.query("CREATE person:a; CREATE person:b;")
+            .await?
+            .check()?;
+        let person_ids = Kind::Array(Box::new(Kind::Record(vec!["person".into()])), None);
+        let query = Let::new("ids", Select::value(Expr::field("id")).from("person"))
+            .kind(person_ids.clone())
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "LET $ids: array<record<person>> = (SELECT VALUE id FROM person)"
+        );
+        assert!(query.variables().is_empty());
+        let mut ids: Vec<RecordId> = Vec::from_value(value_after(&db, query, "ids").await?)?;
+        ids.sort_by_key(|id| format!("{id:?}"));
+        assert_eq!(
+            ids,
+            vec![RecordId::new("person", "a"), RecordId::new("person", "b")]
+        );
+
+        let query = Let::new("o", Expr::none())
+            .kind(Kind::option(Kind::Int))
+            .build()?;
+        assert_eq!(query.sql(), "LET $o: none | int = NONE");
+        assert_eq!(value_after(&db, query, "o").await?, Value::None);
+        let query = Let::new("o", 4).kind(Kind::option(Kind::Int)).build()?;
+        assert_eq!(query.sql(), "LET $o: none | int = $qb_0");
+        assert_eq!(value_after(&db, query, "o").await?, 4_i64.into_value());
+
+        let query = Let::new("v", "x")
+            .kind(Kind::Either(vec![Kind::Int, Kind::String]))
+            .build()?;
+        assert_eq!(query.sql(), "LET $v: int | string = $qb_0");
+        assert_eq!(value_after(&db, query, "v").await?, "x".into_value());
+
+        let query = Let::new("a", vec![1_i64, 2])
+            .kind(Kind::Array(Box::new(Kind::Int), None))
+            .build()?;
+        assert_eq!(query.sql(), "LET $a: array<int> = $qb_0");
+        assert_eq!(
+            value_after(&db, query, "a").await?,
+            vec![1_i64, 2].into_value()
+        );
+
+        let query = Let::new("r", RecordId::new("post", 1))
+            .kind(Kind::Record(vec!["person".into()]))
+            .build()?;
+        assert_eq!(query.sql(), "LET $r: record<person> = $qb_0");
+        let error = value_after(&db, query, "r")
+            .await
+            .expect_err("a post is not a record<person>");
+        assert!(
+            error.to_string().contains("Expected `record<person>`"),
+            "{error}"
+        );
+        Ok(())
+    });
+}
+
+#[test]
 fn a_create_value_numbers_on_and_creates_the_record() {
     run(async {
         let db = fresh().await?;
@@ -107,7 +169,7 @@ fn each_name_rule_fails_with_a_message_naming_the_variable() {
     assert_eq!(error.to_string(), "empty variable name in `let`");
 
     let error = Let::new("qb_x", 1).build().unwrap_err();
-    assert!(matches!(error, QueryError::ReservedPrefix { .. }));
+    assert!(matches!(&error, QueryError::ReservedPrefix { prefix, .. } if prefix == "qb_"));
     assert_eq!(
         error.to_string(),
         "variable `qb_x` uses the reserved prefix `qb_`"

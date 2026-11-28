@@ -2,9 +2,9 @@ use std::fmt;
 
 use super::{Expr, IntoExpr};
 use crate::query::redacted::RedactedMap;
-use crate::query::sql_writer::SqlWriter;
-use crate::query::statement::sealed::Sealed;
-use crate::query::{QueryError, Statement};
+use crate::query::sql_writer::{SqlWriter, escape_name};
+use crate::query::statement::Sealed;
+use crate::query::{BuildOptions, Query, QueryError, Statement};
 use crate::types::{SurrealValue, Value};
 
 /// A SurrealQL fragment written by hand, with its own bound variables.
@@ -15,7 +15,8 @@ use crate::types::{SurrealValue, Value};
 /// anywhere an expression goes ([`IntoExpr`]) and is a [`Statement`] too.
 ///
 /// A bind name must match `[A-Za-z_][A-Za-z0-9_]*` and must not start with
-/// the reserved prefix `qb_`, which the generated variables use. One name
+/// the reserved prefix `qb_`, which the generated variables use, nor with
+/// the [`BuildOptions::prefix`] of the build. One name
 /// bound twice, on one `Raw` or on two fragments of one query, is bound
 /// once when the values are the same, number type included: `1` and `1.0`
 /// are two different values. `bind` itself never fails: an invalid
@@ -26,8 +27,16 @@ use crate::types::{SurrealValue, Value};
 /// wrapped in parentheses, so `a OR b` stays one operand. On its own, as a
 /// statement and as a function argument it renders bare.
 ///
-/// `Debug` prints the text and the bind names, with each value as
-/// `<redacted>`.
+/// [`append_name`](Self::append_name) splices a table, field or alias
+/// name into the text, escaped at render time as [`escape_name`] does, and
+/// [`append_text`](Self::append_text) adds more text after it; `raw!`'s
+/// `{name:ident}` expands to them. An empty name makes `build` fail with
+/// [`QueryError::EmptyName`], clause `raw`.
+///
+/// `Debug` prints the text, with each spliced name escaped, and the bind
+/// names, with each value as `<redacted>`.
+///
+/// [`escape_name`]: crate::query::escape_name
 ///
 /// ```
 /// use surrealdb_extra::query::{Expr, Raw};
@@ -36,20 +45,48 @@ use crate::types::{SurrealValue, Value};
 /// let max_age = Raw::new("time::now() - $max_age").bind("max_age", Duration::from_secs(60));
 /// let fresh = Expr::field("updated_at").gt(max_age);
 /// # let _ = fresh;
+///
+/// let table = "user-archive";
+/// let info = Raw::new("INFO FOR TABLE ").append_name(table);
+/// assert_eq!(info.build().unwrap().sql(), "INFO FOR TABLE `user-archive`");
 /// ```
 #[derive(Clone)]
 pub struct Raw {
-    text: String,
+    pieces: Vec<RawPiece>,
     bindings: Vec<(String, Value)>,
+}
+
+/// A part of a [`Raw`] text: written as it is, or a name escaped when it
+/// renders.
+#[derive(Clone)]
+enum RawPiece {
+    Text(String),
+    Name(String),
 }
 
 impl Raw {
     /// A fragment rendered as `text`, unchanged.
     pub fn new(text: impl Into<String>) -> Self {
         Self {
-            text: text.into(),
+            pieces: vec![RawPiece::Text(text.into())],
             bindings: Vec::new(),
         }
+    }
+
+    /// Appends `name`, a table, field or alias name, to the text: bare when
+    /// SurrealQL reads it as that name, in backticks otherwise, as
+    /// [`escape_name`](crate::query::escape_name) gives it.
+    #[must_use]
+    pub fn append_name(mut self, name: impl AsRef<str>) -> Self {
+        self.pieces.push(RawPiece::Name(name.as_ref().to_string()));
+        self
+    }
+
+    /// Appends `text` to the text, unchanged.
+    #[must_use]
+    pub fn append_text(mut self, text: impl Into<String>) -> Self {
+        self.pieces.push(RawPiece::Text(text.into()));
+        self
     }
 
     /// Binds `value` to the variable `name`, which the text refers to as
@@ -60,14 +97,66 @@ impl Raw {
         self
     }
 
+    /// The fragment on its own: its text and its bindings.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`QueryError::InvalidBindName`] or
+    /// [`QueryError::ReservedPrefix`] for a bind name,
+    /// [`QueryError::ConflictingBinding`] for one name bound to two
+    /// different values, or [`QueryError::EmptyName`] for an empty
+    /// appended name.
+    pub fn build(self) -> Result<Query, QueryError> {
+        self.build_with(BuildOptions::new())
+    }
+
+    /// [`build`](Self::build) with [`BuildOptions`]. The bindings stay
+    /// variables under
+    /// [`inline_trusted_values`](BuildOptions::inline_trusted_values), and
+    /// a bind name that starts with the options' prefix is reserved.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`build`](Self::build) does, and with
+    /// [`QueryError::InvalidPrefix`] for an invalid prefix.
+    pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
+        let mut writer = SqlWriter::from_options(options)?;
+        self.render(&mut writer)?;
+        Ok(writer.finish())
+    }
+
     /// Binds the variables, then writes the text. Fails on an invalid or
-    /// reserved bind name, or a name already bound to a different value.
+    /// reserved bind name, a name already bound to a different value, or an
+    /// empty appended name.
     pub(crate) fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
         for (name, value) in &self.bindings {
             writer.bind(name, value.clone())?;
         }
-        writer.push_str(&self.text);
+        for piece in &self.pieces {
+            match piece {
+                RawPiece::Text(text) => writer.push_str(text),
+                RawPiece::Name(name) if name.is_empty() => {
+                    return Err(QueryError::EmptyName {
+                        kind: "name",
+                        input: String::new(),
+                        clause: "raw",
+                    });
+                }
+                RawPiece::Name(name) => writer.push_name(name),
+            }
+        }
         Ok(())
+    }
+
+    /// The text with each name escaped, an empty one as ``` `` ```.
+    fn text(&self) -> String {
+        self.pieces
+            .iter()
+            .map(|piece| match piece {
+                RawPiece::Text(text) => text.clone(),
+                RawPiece::Name(name) => escape_name(name),
+            })
+            .collect()
     }
 }
 
@@ -93,7 +182,7 @@ impl fmt::Debug for Raw {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Raw")
-            .field("text", &self.text)
+            .field("text", &self.text())
             .field(
                 "bindings",
                 &RedactedMap(self.bindings.iter().map(|(name, _)| name)),
@@ -199,7 +288,7 @@ mod tests {
         for name in ["qb_x", "qb_0", "qb_"] {
             let error = built(&Raw::new("1").bind(name, 1_i64)).unwrap_err();
             assert!(
-                matches!(&error, QueryError::ReservedPrefix { name: reported } if reported == name),
+                matches!(&error, QueryError::ReservedPrefix { name: reported, prefix } if reported == name && prefix == "qb_"),
                 "{name}: {error:?}"
             );
             assert_eq!(
@@ -265,6 +354,64 @@ mod tests {
         let debug = format!("{expr:?}");
         assert!(!debug.contains("hunter2-secret"), "{debug}");
         assert!(debug.contains("<redacted>"), "{debug}");
+    }
+
+    #[test]
+    fn an_appended_name_renders_escaped_between_the_texts() {
+        for (name, escaped) in [
+            ("person", "person"),
+            ("user-archive", "`user-archive`"),
+            ("value", "`value`"),
+            ("a`b", "`a\\`b`"),
+        ] {
+            let raw = Raw::new("INFO FOR TABLE ")
+                .append_name(name)
+                .append_text(" STRUCTURE");
+            let query = built(&raw).unwrap();
+            assert_eq!(query.sql(), format!("INFO FOR TABLE {escaped} STRUCTURE"));
+            assert_eq!(escape_name(name), escaped);
+            assert!(query.variables().is_empty());
+        }
+    }
+
+    #[test]
+    fn append_name_takes_a_str_or_a_string() {
+        let owned = String::from("person");
+        let raw = Raw::new("")
+            .append_name(&owned)
+            .append_text(", ")
+            .append_name(owned);
+        assert_eq!(built(&raw).unwrap().sql(), "person, person");
+    }
+
+    #[test]
+    fn an_empty_appended_name_fails_naming_raw() {
+        let raw = Raw::new("INFO FOR TABLE ").append_name("");
+        let error = built(&raw).unwrap_err();
+        assert_eq!(
+            error,
+            QueryError::EmptyName {
+                kind: "name",
+                input: String::new(),
+                clause: "raw",
+            }
+        );
+        assert_eq!(error.to_string(), "empty name in `raw`");
+        assert!(matches!(
+            built_as_statement(&raw),
+            Err(QueryError::EmptyName { clause: "raw", .. })
+        ));
+    }
+
+    #[test]
+    fn debug_shows_appended_names_escaped() {
+        let raw = Raw::new("INFO FOR TABLE ")
+            .append_name("user-archive")
+            .append_name("");
+        assert_eq!(
+            format!("{raw:?}"),
+            "Raw { text: \"INFO FOR TABLE `user-archive```\", bindings: {} }"
+        );
     }
 
     #[test]

@@ -7,8 +7,10 @@ comes back in review after the tests have passed.
 
 - **List the cases before writing the code**, and write a test for each:
   every shape a type or value can take, in every position (first, middle,
-  nested), empty and non-empty, and every failure path. Fixing only what a
-  review reports takes round after round.
+  nested), empty and non-empty, and every failure path. Include the odd
+  names the escaping rules list (keywords, `NaN`), and for a stream every
+  event kind and every way to stop it. Fixing only what a review reports
+  takes round after round.
 - **Test flows that change the same record interleaved**, not only one at a
   time: start each inside the other's open window, and run their
   transactions at the same moment. Each flow can be right alone and wrong
@@ -39,14 +41,17 @@ comes back in review after the tests have passed.
   rows:** seed data, test helpers, hand-made fixtures.
 - **Before writing a helper, grep for copies** and place it as CLAUDE.md's
   "Where code goes" says. Before merging two that look alike, read both:
-  many "duplicates" behave differently.
+  many "duplicates" behave differently. This holds for private modules and
+  traits too: a trait parallel to an existing one reuses its sealed trait.
+  Reviews look for these copies, not only for copied logic.
 - **What the plan promises (a review, a comparison) is done or called off
   in the report**, never dropped silently.
 - **A public type callers build with a full literal can't gain a field**
   without breaking them. Add new functions or types instead. Check a
   request's proposed signatures against the existing API before planning.
 - **Docs:** check every code sample against the real signatures and error
-  types. A reusable library's docs name no particular program.
+  types, and probe every claim about what an external system does. A
+  reusable library's docs name no particular program.
 - **Another agent in the same checkout:** ask which files it touches and
   stay out of them, and skip any build-cache clean-up. Share one build
   folder; a build folder per agent can fill the disk.
@@ -57,8 +62,14 @@ comes back in review after the tests have passed.
   flow reaches (extensions, middleware, test helpers, schema). A ticket's
   note that it changed a file outside its touches is checked, not trusted.
   Before a parallel round, add the module declarations, the re-exports and
-  every type two tickets of the round share, so each ticket compiles and
-  tests alone and none writes its own copy.
+  every type, private helper and test helper two tickets of the round
+  share, so each ticket compiles and tests alone and none writes its own
+  copy; a ticket that needs private code it can't reach flags it. A layout
+  change decided mid-build is one move ticket between rounds, with the
+  later tickets' `touches` rewritten first. Agents of a round share one
+  checkout, so the check fails on each other's half-done files: an agent
+  commits when only other tickets' files fail, and the session runs the
+  full check after the round.
 
 ## Shell
 

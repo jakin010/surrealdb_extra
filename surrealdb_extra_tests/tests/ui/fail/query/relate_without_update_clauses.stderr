@@ -1,0 +1,23 @@
+error[E0599]: no method named `unset` found for struct `Relate<D>` in the current scope
+ --> tests/ui/fail/query/relate_without_update_clauses.rs:5:70
+  |
+5 |     let _ = Relate::new(Expr::param("a"), "likes", Expr::param("b")).unset(["age"]);
+  |                                                                      ^^^^^
+  |
+help: there is a method `set` with a similar name, but with different arguments
+ --> $WORKSPACE/surrealdb_extra/src/query/statement/relate.rs
+  |
+  |     pub fn set(self, field: impl Into<Field>, value: impl IntoExpr) -> Relate<Assign> {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `merge` found for struct `Relate<D>` in the current scope
+ --> tests/ui/fail/query/relate_without_update_clauses.rs:6:70
+  |
+6 |     let _ = Relate::new(Expr::param("a"), "likes", Expr::param("b")).merge(Value::None);
+  |                                                                      ^^^^^ method not found in `Relate`
+
+error[E0599]: no method named `condition` found for struct `Relate<D>` in the current scope
+ --> tests/ui/fail/query/relate_without_update_clauses.rs:7:70
+  |
+7 |     let _ = Relate::new(Expr::param("a"), "likes", Expr::param("b")).condition(Expr::field("age"));
+  |                                                                      ^^^^^^^^^ method not found in `Relate`

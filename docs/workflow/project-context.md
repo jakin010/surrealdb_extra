@@ -1,14 +1,16 @@
 # Project context
-Last updated: 2026-11-27
+Last updated: 2026-11-28
 
 ## What this project is
 `surrealdb_extra` is a Rust library of helpers for SurrealDB, published on
 crates.io. It gives table structs a `Table` trait (`#[derive(Table)]`) and
 stores fieldless enums as integers (`#[derive(SurrealValueRepr)]`). Its
 `query` module builds SurrealQL statements as text plus bound variables
-(`SELECT`, `CREATE`, `UPDATE`, `DELETE`, `LET`, `IF`, `THROW`, batches and
-transactions), and with the `surrealdb` feature runs them on a `Surreal`
-client. It builds on
+(`SELECT`, `CREATE`, `UPDATE`, `UPSERT`, `DELETE`, `INSERT`, `RELATE`,
+`LET`, `IF`, `FOR`, `BREAK`, `CONTINUE`, `RETURN`, `THROW`, `SLEEP`,
+`LIVE SELECT`, `KILL`, raw fragments, batches and transactions), and with
+the `surrealdb` feature runs them on a `Surreal` client or an SDK
+transaction. It builds on
 `surrealdb-types` and re-exports it as `surrealdb_extra::types`, so users don't
 need the `surrealdb` SDK just for the types. Its users are Rust developers who
 talk to SurrealDB.
@@ -22,7 +24,10 @@ talk to SurrealDB.
   `surrealdb` entry has `default-features = false` too.
 - Features of `surrealdb_extra`: `table` (default), `repr`, `query` (no
   dependency; turns on `surrealdb_extra_derive/query` for `raw!`) and
-  `surrealdb = ["query", "dep:surrealdb"]` (the `db` methods).
+  `surrealdb = ["query", "dep:surrealdb"]` (the `db` and `db_transaction`
+  methods).
+- `uuid` 1: a direct dependency for the `table` feature (`IntoRecordKey`
+  takes a `uuid::Uuid`); surrealdb-types already compiles it.
 - Derive crate: `syn` 3, `quote`, `proc-macro2`, `proc-macro-crate` (finds a
   renamed dependency).
 - Tests: `surrealdb` 4.0 with `kv-mem` (embedded database), `tokio`, `serde`,
@@ -48,24 +53,32 @@ talk to SurrealDB.
 │       ├── lib.rs                # module declarations, types re-export, README doctests
 │       ├── table/
 │       │   ├── mod.rs            # `table` feature: module docs, re-exports the trait and the derive
-│       │   └── table.rs          # the Table trait and its eight query shortcuts (`query` feature)
+│       │   ├── table.rs          # the Table trait and its query shortcuts (`query` feature)
+│       │   └── into_record_key.rs # IntoRecordKey: the key types the Table key methods take
 │       ├── repr/mod.rs           # `repr` feature: runtime support for SurrealValueRepr
 │       └── query/                # `query` feature: the query builder
 │           ├── mod.rs            # module docs, re-exports, `raw!` re-export
-│           ├── query.rs          # Query (SQL text + variables); `db` with the `surrealdb` feature
+│           ├── query.rs          # Query (SQL text + variables); `db`, `db_transaction` (`surrealdb`)
 │           ├── query_error.rs    # QueryError, the build errors
-│           ├── sql_writer.rs     # SqlWriter: text, $qb_n numbering, name escaping, bindings
-│           ├── statement.rs      # the Statement trait every buildable type implements
+│           ├── build_options.rs  # BuildOptions: variable prefix, inline_trusted_values
+│           ├── sql_writer.rs     # SqlWriter: text, $qb_n numbering, inlining, escape_name, bindings
 │           ├── redacted.rs       # value-free Debug output for bound values
-│           ├── expr/             # Expr, Field paths, IntoExpr, operators and precedence, Raw
-│           ├── clause/           # clause types: targets, selection, order, group, return, ...
-│           ├── data_state/       # data-clause markers of CREATE/UPDATE (NoData, Assign, Unset, ...)
-│           ├── select/           # Select and SelectFields
-│           ├── create.rs, update.rs, delete.rs, throw.rs
-│           ├── let.rs            # module `r#let`: Let
-│           ├── if/               # module `r#if`: If, IfCondition, IfElse, Block
-│           ├── batch.rs          # Batch
-│           └── transaction/      # OpenTransaction and Transaction
+│           ├── expr/             # Expr, Field paths, GraphStep, IntoExpr, operators and precedence, Raw
+│           ├── clause/           # clause types: targets, TableRef, selection, projection, order,
+│           │                     # group, Returning (the RETURN clause), data, assignment, ...
+│           ├── data_state/       # data-clause markers of CREATE/UPDATE/UPSERT/RELATE (NoData, Assign, ...)
+│           └── statement/        # every statement and its traits (D-19 of F-002)
+│               ├── statement.rs  # Statement (sealed): what a block, an IF branch, a batch take
+│               ├── top_level_statement.rs # TopLevelStatement: Statement plus Live and Kill
+│               ├── select/       # Select and SelectFields
+│               ├── create.rs, update.rs, upsert.rs, delete.rs, relate.rs (Relate, Edge)
+│               ├── insert/       # Insert, InsertInto, InsertFields, InsertValue, InsertRows
+│               ├── let.rs, return.rs, for.rs, break.rs, continue.rs # modules `r#let`, `r#return`, ...
+│               ├── throw.rs, sleep.rs, kill.rs
+│               ├── live/         # Live and LiveFields
+│               ├── if/           # module `r#if`: If, IfCondition, IfElse, Block
+│               ├── batch.rs      # Batch
+│               └── transaction/  # OpenTransaction and Transaction
 ├── surrealdb_extra_derive/       # proc-macro crate behind both derives and `raw!`
 │   └── src/
 │       ├── lib.rs                # proc-macro entry points; also the whole Table expansion
@@ -78,7 +91,8 @@ talk to SurrealDB.
 └── surrealdb_extra_tests/        # tests that need the derives expanded or a database (autotests = false)
     ├── tests/
     │   ├── lib.rs                # test binary root; the Table tests
-    │   ├── embedded_db.rs        # shared embedded-database helper (`run`, `TestResult`)
+    │   ├── embedded_db.rs        # shared embedded-database helpers (`run`, `fresh`, `fetch`,
+    │   │                         # `fetch_with`, `results`, `record`, `count`, ...)
     │   ├── repr/                 # repr tests: runtime, db, edge cases; ui.rs runs the derive trybuild cases
     │   ├── query/                # query builder tests, one file per area; ui.rs runs the query trybuild cases
     │   └── ui/{pass,fail}/       # trybuild cases and their .stderr; the query ones in query/
@@ -96,10 +110,13 @@ Where new files go:
 - Tests that need derives or a database: `surrealdb_extra_tests/tests/<feature>/`
   (a new Table test goes in `tests/table/`, not `lib.rs`).
 - Derive error messages: `surrealdb_extra_tests/tests/ui/{pass,fail}/`.
-- A later query statement (`UPSERT`, `RELATE`, `INSERT`, ...):
-  `surrealdb_extra/src/query/`, a file named after it, or a folder when it has
-  related types; its tests in `surrealdb_extra_tests/tests/query/`; its
-  trybuild cases in `surrealdb_extra_tests/tests/ui/{pass,fail}/query/`.
+- A later query statement (`DEFINE`, `REMOVE`, ...):
+  `surrealdb_extra/src/query/statement/`, a file named after it, or a folder
+  when it has related types; it implements `Statement` (or only
+  `TopLevelStatement` when it can't sit in a block); its tests in
+  `surrealdb_extra_tests/tests/query/`; its trybuild cases in
+  `surrealdb_extra_tests/tests/ui/{pass,fail}/query/`. A clause two
+  statements share goes in `query/clause/`.
 - A new benchmark: `surrealdb_extra_bench/benches/`.
 - User docs: the root README.md and crates-io.md (never the per-crate links)
   and the public items' docs.
@@ -135,7 +152,7 @@ Where new files go:
 - Refresh trybuild output: `TRYBUILD=overwrite cargo test -p surrealdb_extra_tests`
 
 ## Known issues
-- No failing checks: `bin/check` passed in full on 2026-11-27.
+- No failing checks: `bin/check` passed in full on 2026-11-28.
 - These predate the code-placement rules and stay until the user asks to
   move them: `surrealdb_extra_derive/src/common/`; the logic in
   `surrealdb_extra/src/repr/mod.rs` and
@@ -147,8 +164,15 @@ Where new files go:
 - The `Table` trait sits in `surrealdb_extra/src/table/table.rs`;
   `table/mod.rs` holds only the module docs and re-exports.
 - An earlier query builder (removed in 47bb90e) was built on SDK statement
-  types that are no longer public; the current one (F-001) writes SurrealQL
-  text itself.
+  types that are no longer public; the current one (F-001, F-002) writes
+  SurrealQL text itself.
+- The RETURN clause enum is `Returning` since F-002 (it was `Return`, which
+  is now the `RETURN` statement); with `IntoRecordKey` on the Table key
+  methods and `Field` without `PartialEq`/`Eq`, a breaking change of 0.15.
+- Known gaps in inlining (`inline_trusted_values`): a `Table` inside a
+  range or a set is still written bare and reads as a field.
+- `Upsert` repeats `Update`'s builder methods, render and state change
+  (flagged in F-002/T-09; no shared helper yet).
 
 ## Glossary
 - **Table**: the trait giving a struct its table name and record-ID helper.
@@ -156,3 +180,10 @@ Where new files go:
   `SurrealValueRepr`.
 - **Crate path**: the path generated code uses to reach `surrealdb_extra`,
   found through `Cargo.toml` or set with `crate = "..."`.
+- **Statement / TopLevelStatement**: what a block or IF branch takes, and
+  what a batch or transaction takes (also `Live` and `Kill`).
+- **TableRef**: a table name or a `$param` holding one (`INSERT INTO`,
+  `LIVE SELECT ... FROM`).
+- **GraphStep**: one step of a graph path (`->likes`), optionally filtered.
+- **BuildOptions**: how `build_with` renders: the variable prefix and
+  whether values are inlined.

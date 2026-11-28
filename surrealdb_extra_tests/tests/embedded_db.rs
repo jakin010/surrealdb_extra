@@ -1,6 +1,6 @@
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
-use surrealdb::types::{SurrealValue, Value};
+use surrealdb::types::{RecordId, SurrealValue, Value};
 use surrealdb_extra::query::Query;
 
 pub(crate) type TestError = Box<dyn std::error::Error + Send + Sync>;
@@ -39,9 +39,55 @@ pub(crate) async fn fresh() -> Result<Surreal<Db>, surrealdb::Error> {
 
 /// Sends the query with its variables and gives back the first result.
 pub(crate) async fn fetch<T: SurrealValue>(db: &Surreal<Db>, query: Query) -> Result<T, TestError> {
+    fetch_with(db, query, Vec::new()).await
+}
+
+/// Sends the query with its variables and these extra parameters, and gives
+/// back the first result.
+pub(crate) async fn fetch_with<T: SurrealValue>(
+    db: &Surreal<Db>, query: Query, parameters: Vec<(&'static str, Value)>,
+) -> Result<T, TestError> {
     let (sql, variables) = query.into_parts();
-    let value: Value = db.query(sql).bind(variables).await?.check()?.take(0)?;
+    let mut request = db.query(sql).bind(variables);
+    for parameter in parameters {
+        request = request.bind(parameter);
+    }
+    let value: Value = request.await?.check()?.take(0)?;
     Ok(T::from_value(value)?)
+}
+
+/// Sends the query with its variables and gives back every statement's
+/// result, in order.
+pub(crate) async fn results(db: &Surreal<Db>, query: Query) -> Result<Vec<Value>, TestError> {
+    let (sql, variables) = query.into_parts();
+    let mut response = db.query(sql).bind(variables).await?.check()?;
+    let mut values = Vec::new();
+    for index in 0..response.num_statements() {
+        values.push(response.take::<Value>(index)?);
+    }
+    Ok(values)
+}
+
+/// The record's fields without its `id`.
+pub(crate) async fn record(db: &Surreal<Db>, id: RecordId) -> Result<Value, TestError> {
+    let value: Value = db
+        .query("SELECT * OMIT id FROM ONLY $record")
+        .bind(("record", id))
+        .await?
+        .check()?
+        .take(0)?;
+    Ok(value)
+}
+
+/// How many records the table holds.
+pub(crate) async fn count(db: &Surreal<Db>, table: &str) -> Result<i64, TestError> {
+    let value: Value = db
+        .query("count(SELECT * FROM type::table($table))")
+        .bind(("table", table.to_string()))
+        .await?
+        .check()?
+        .take(0)?;
+    Ok(i64::from_value(value)?)
 }
 
 /// Runs the SurrealQL text and gives back the first result.

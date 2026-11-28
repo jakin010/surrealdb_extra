@@ -3,9 +3,9 @@ use std::time::Duration;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use surrealdb::types::{RecordId, RecordIdKeyRange, SurrealValue, Value};
-use surrealdb_extra::query::{Delete, Expr, Query, Return, Select, Selection, Target};
+use surrealdb_extra::query::{Delete, Expr, Query, Returning, Select, Selection, Target};
 
-use crate::embedded_db::{fetch, fresh, ids_of, run, select_value};
+use crate::embedded_db::{assert_variables, count, fetch, fresh, ids_of, run, select_value};
 
 async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
     let db = Surreal::new::<Mem>(()).await?;
@@ -29,11 +29,6 @@ async fn execute(db: &Surreal<Db>, query: Query) -> Result<Value, surrealdb::Err
     db.query(sql).bind(variables).await?.check()?.take(0)
 }
 
-async fn count(db: &Surreal<Db>, table: &str) -> Result<usize, surrealdb::Error> {
-    let rows: Vec<Value> = db.query(format!("SELECT * FROM {table}")).await?.take(0)?;
-    Ok(rows.len())
-}
-
 fn rows(value: Value) -> Vec<Value> {
     match value {
         Value::Array(array) => array.into_iter().collect(),
@@ -50,7 +45,7 @@ fn the_section_six_example_renders_with_one_variable() {
     let query = Delete::new("person")
         .with_noindex()
         .condition(Expr::field("age").lt(18))
-        .returning(Return::Before)
+        .returning(Returning::Before)
         .timeout(Duration::from_secs(5))
         .explain()
         .build()
@@ -70,7 +65,7 @@ fn the_example_returns_the_deleted_records_and_keeps_the_others() {
         let query = Delete::new("person")
             .with_noindex()
             .condition(Expr::field("age").lt(18))
-            .returning(Return::Before)
+            .returning(Returning::Before)
             .timeout(Duration::from_secs(5))
             .build()?;
         let deleted = rows(execute(&db, query).await?);
@@ -93,7 +88,7 @@ fn the_database_accepts_each_shape_of_delete() {
 
         let only = Delete::new(person(2))
             .only()
-            .returning(Return::Before)
+            .returning(Returning::Before)
             .build()?;
         assert_eq!(only.sql(), "DELETE ONLY $qb_0 RETURN BEFORE");
         let deleted = execute(&db, only).await?;
@@ -111,7 +106,7 @@ fn the_database_accepts_each_shape_of_delete() {
         let table = Delete::new("person")
             .with_noindex()
             .condition(Expr::field("age").gte(18))
-            .returning(Return::Diff)
+            .returning(Returning::Diff)
             .timeout(Duration::from_secs(5))
             .build()?;
         assert_eq!(
@@ -169,7 +164,9 @@ fn an_edge_target_deletes_the_edge() {
 fn a_delete_of_a_missing_record_builds_and_returns_an_empty_array() {
     run(async {
         let db = seeded().await?;
-        let query = Delete::new(person(99)).returning(Return::Before).build()?;
+        let query = Delete::new(person(99))
+            .returning(Returning::Before)
+            .build()?;
         assert_eq!(rows(execute(&db, query).await?), Vec::<Value>::new());
 
         let plain = Delete::new(person(99)).build()?;
@@ -182,17 +179,17 @@ fn a_delete_of_a_missing_record_builds_and_returns_an_empty_array() {
 fn each_return_form_runs_and_after_gives_none_for_each_deleted_record() {
     run(async {
         let cases = [
-            (Return::None, "DELETE $qb_0 RETURN NONE"),
-            (Return::Null, "DELETE $qb_0 RETURN NULL"),
-            (Return::Diff, "DELETE $qb_0 RETURN DIFF"),
-            (Return::After, "DELETE $qb_0 RETURN AFTER"),
-            (Return::Before, "DELETE $qb_0 RETURN BEFORE"),
+            (Returning::None, "DELETE $qb_0 RETURN NONE"),
+            (Returning::Null, "DELETE $qb_0 RETURN NULL"),
+            (Returning::Diff, "DELETE $qb_0 RETURN DIFF"),
+            (Returning::After, "DELETE $qb_0 RETURN AFTER"),
+            (Returning::Before, "DELETE $qb_0 RETURN BEFORE"),
             (
-                Return::value(Expr::field("id")),
+                Returning::value(Expr::field("id")),
                 "DELETE $qb_0 RETURN VALUE id",
             ),
             (
-                Return::fields([
+                Returning::fields([
                     Selection::field("name"),
                     Selection::field("age").alias("years"),
                 ]),
@@ -210,17 +207,19 @@ fn each_return_form_runs_and_after_gives_none_for_each_deleted_record() {
         // SurrealDB 4.0.1 gives `NONE` for each deleted record, not the empty
         // array the docs describe.
         let db = seeded().await?;
-        let after = Delete::new(person(1)).returning(Return::After).build()?;
+        let after = Delete::new(person(1)).returning(Returning::After).build()?;
         assert_eq!(rows(execute(&db, after).await?), vec![Value::None]);
 
         let default = Delete::new(RecordId::new("user", 1)).build()?;
         assert_eq!(rows(execute(&db, default).await?), Vec::<Value>::new());
 
-        let before = Delete::new(person(2)).returning(Return::Before).build()?;
+        let before = Delete::new(person(2))
+            .returning(Returning::Before)
+            .build()?;
         assert_eq!(rows(execute(&db, before).await?).len(), 1);
 
         let value = Delete::new(person(3))
-            .returning(Return::value(Expr::field("id")))
+            .returning(Returning::value(Expr::field("id")))
             .build()?;
         let ids = rows(execute(&db, value).await?);
         assert_eq!(ids, vec![Value::None]);
@@ -234,7 +233,7 @@ fn delete_only_with_two_targets_builds_and_fails_at_run_time() {
         let db = seeded().await?;
         let query = Delete::new([person(1), person(2)])
             .only()
-            .returning(Return::Before)
+            .returning(Returning::Before)
             .build()?;
         assert_eq!(query.sql(), "DELETE ONLY $qb_0, $qb_1 RETURN BEFORE");
         let result = execute(&db, query).await;
@@ -293,7 +292,7 @@ fn an_empty_target_list_and_an_empty_index_list_fail_naming_the_clause() {
 fn a_cloned_delete_builds_equal_queries_and_debug_hides_values() {
     let delete = Delete::new(person(1))
         .condition(Expr::field("password").eq("hunter2"))
-        .returning(Return::Before);
+        .returning(Returning::Before);
     assert_eq!(
         delete.clone().build().unwrap(),
         delete.clone().build().unwrap()
@@ -338,7 +337,7 @@ fn a_delete_where_with_a_subquery_two_deep_removes_only_the_comments_of_banned_a
             .condition(Expr::field("author").is_in(banned));
         let query = Delete::new("comment")
             .condition(Expr::field("post").is_in(posts))
-            .returning(Return::Before)
+            .returning(Returning::Before)
             .build()?;
         assert_eq!(
             query.sql(),
@@ -383,7 +382,7 @@ fn a_delete_over_a_record_id_range_keeps_the_records_outside_it() {
             .check()?;
         let range = RecordId::new("person", RecordIdKeyRange::from(2..5));
         let query = Delete::new(range.clone())
-            .returning(Return::Before)
+            .returning(Returning::Before)
             .build()?;
         assert_eq!(query.sql(), "DELETE $qb_0 RETURN BEFORE");
         assert_eq!(query.variables().len(), 1);
@@ -428,6 +427,140 @@ fn a_delete_over_an_inclusive_record_id_range_with_a_condition_keeps_the_others(
         let remaining: Vec<RecordId> =
             select_value(&db, "SELECT VALUE id FROM person ORDER BY id").await?;
         assert_eq!(remaining, vec![person(1), person(3), person(6)]);
+        Ok(())
+    });
+}
+
+/// `person:1` likes `post:1` and `post:2`; `person:2` likes `post:2`.
+const LIKES_SEED: &str = "
+    CREATE person:1, person:2, post:1, post:2;
+    RELATE person:1->likes->post:1;
+    RELATE person:1->likes->post:2;
+    RELATE person:2->likes->post:2;";
+
+fn post(id: i64) -> RecordId {
+    RecordId::new("post", id)
+}
+
+fn likes_pairs(rows: Vec<Value>) -> Vec<(Value, Value)> {
+    let mut pairs: Vec<(Value, Value)> = rows
+        .into_iter()
+        .map(|row| match row {
+            Value::Object(object) => (
+                object.get("in").cloned().unwrap_or(Value::None),
+                object.get("out").cloned().unwrap_or(Value::None),
+            ),
+            other => (other, Value::None),
+        })
+        .collect();
+    pairs.sort_by_key(|pair| format!("{pair:?}"));
+    pairs
+}
+
+#[test]
+fn an_edge_path_target_with_a_where_on_out_deletes_only_the_matching_edge() {
+    run(async {
+        let db = fresh().await?;
+        db.query(LIKES_SEED).await?.check()?;
+        let query = Delete::new(Expr::value(person(1)).outgoing("likes"))
+            .condition(Expr::field("out").eq(post(1)))
+            .returning(Returning::Before)
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "DELETE $qb_0->likes WHERE `out` = $qb_1 RETURN BEFORE"
+        );
+        assert_variables(&query, &[person(1).into_value(), post(1).into_value()]);
+
+        let deleted: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(
+            likes_pairs(deleted),
+            vec![(person(1).into_value(), post(1).into_value())]
+        );
+        let remaining: Vec<Value> = select_value(&db, "SELECT in, out FROM likes").await?;
+        assert_eq!(
+            likes_pairs(remaining),
+            vec![
+                (person(1).into_value(), post(2).into_value()),
+                (person(2).into_value(), post(2).into_value()),
+            ]
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn an_edge_table_target_with_a_where_on_in_and_out_deletes_only_the_matching_edge() {
+    run(async {
+        let db = fresh().await?;
+        db.query(LIKES_SEED).await?.check()?;
+        let query = Delete::new("likes")
+            .condition(
+                Expr::field("in")
+                    .eq(person(1))
+                    .and(Expr::field("out").eq(post(2))),
+            )
+            .returning(Returning::Before)
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "DELETE likes WHERE `in` = $qb_0 AND `out` = $qb_1 RETURN BEFORE"
+        );
+        assert_variables(&query, &[person(1).into_value(), post(2).into_value()]);
+
+        let deleted: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(
+            likes_pairs(deleted),
+            vec![(person(1).into_value(), post(2).into_value())]
+        );
+        let remaining: Vec<Value> = select_value(&db, "SELECT in, out FROM likes").await?;
+        assert_eq!(
+            likes_pairs(remaining),
+            vec![
+                (person(1).into_value(), post(1).into_value()),
+                (person(2).into_value(), post(2).into_value()),
+            ]
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn return_null_diff_and_fields_on_a_delete_give_null_a_removal_patch_and_none_fields() {
+    run(async {
+        let db = seeded().await?;
+        let null = Delete::new(person(1)).returning(Returning::Null).build()?;
+        assert_eq!(null.sql(), "DELETE $qb_0 RETURN NULL");
+        assert_variables(&null, &[person(1).into_value()]);
+        assert_eq!(rows(execute(&db, null).await?), vec![Value::Null]);
+
+        let diff = Delete::new(person(2)).returning(Returning::Diff).build()?;
+        assert_eq!(diff.sql(), "DELETE $qb_0 RETURN DIFF");
+        assert_variables(&diff, &[person(2).into_value()]);
+        let patches = rows(execute(&db, diff).await?);
+        let expected: Value = db
+            .query("RETURN [[{ op: 'replace', path: '', value: NONE }]]")
+            .await?
+            .take(0)?;
+        assert_eq!(Value::Array(patches.into_iter().collect()), expected);
+
+        // SurrealDB 4.0.1 reads the fields from the deleted record, so each
+        // one is `NONE`, as for `RETURN AFTER`.
+        let fields = Delete::new(person(3))
+            .returning(Returning::fields([
+                Selection::field("name"),
+                Selection::field("age").alias("years"),
+            ]))
+            .build()?;
+        assert_eq!(fields.sql(), "DELETE $qb_0 RETURN name, age AS years");
+        assert_variables(&fields, &[person(3).into_value()]);
+        let returned = rows(execute(&db, fields).await?);
+        let expected: Vec<Value> = db
+            .query("RETURN [{ name: NONE, years: NONE }]")
+            .await?
+            .take(0)?;
+        assert_eq!(returned, expected);
+        assert_eq!(count(&db, "person").await?, 0);
         Ok(())
     });
 }
