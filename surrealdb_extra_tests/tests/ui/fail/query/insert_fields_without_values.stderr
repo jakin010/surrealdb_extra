@@ -1,0 +1,5 @@
+error[E0599]: no method named `build` found for struct `InsertFields` in the current scope
+ --> tests/ui/fail/query/insert_fields_without_values.rs:4:45
+  |
+4 |     let _ = Insert::into("t").fields(["a"]).build();
+  |                                             ^^^^^ method not found in `InsertFields`

@@ -1,0 +1,11 @@
+error[E0599]: no method named `values` found for struct `InsertInto` in the current scope
+ --> tests/ui/fail/query/insert_values_before_fields.rs:4:31
+  |
+4 |     let _ = Insert::into("t").values([Expr::value(1)]);
+  |                               ^^^^^^
+  |
+help: there is a method `value` with a similar name
+  |
+4 -     let _ = Insert::into("t").values([Expr::value(1)]);
+4 +     let _ = Insert::into("t").value([Expr::value(1)]);
+  |
