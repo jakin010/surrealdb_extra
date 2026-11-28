@@ -1,0 +1,109 @@
+error[E0277]: the trait bound `Live: Statement` is not satisfied
+ --> tests/ui/fail/query/live_in_block.rs:4:36
+  |
+4 |     let _ = Block::new().statement(Live::all().from("person"));
+  |                          --------- ^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Statement` is not implemented for `Live`
+  |                          |
+  |                          required by a bound introduced by this call
+  |
+  = help: the following other types implement trait `Statement`:
+            Expr
+            For
+            If
+            IfElse
+            Insert<D>
+            Let
+            Raw
+            Relate<D>
+          and $N others
+note: required by a bound in `Block::statement`
+ --> $WORKSPACE/surrealdb_extra/src/query/statement/if/block.rs
+  |
+  |     pub fn statement(
+  |            --------- required by a bound in this associated function
+  |         mut self, statement: impl Statement + fmt::Debug + Send + Sync + 'static,
+  |                                   ^^^^^^^^^ required by this bound in `Block::statement`
+
+error[E0277]: the trait bound `Live: Into<Block>` is not satisfied
+ --> tests/ui/fail/query/live_in_block.rs:5:33
+  |
+5 |     let _ = If::when(true).then(Live::all().from("person"));
+  |                            ---- ^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Statement` is not implemented for `Live`
+  |                            |
+  |                            required by a bound introduced by this call
+  |
+  = help: the following other types implement trait `Statement`:
+            Expr
+            For
+            If
+            IfElse
+            Insert<D>
+            Let
+            Raw
+            Relate<D>
+          and $N others
+  = note: required for `Block` to implement `From<Live>`
+  = note: required for `Live` to implement `Into<Block>`
+note: required by a bound in `IfCondition::then`
+ --> $WORKSPACE/surrealdb_extra/src/query/statement/if/if_condition.rs
+  |
+  |     pub fn then(self, block: impl Into<Block>) -> If {
+  |                                   ^^^^^^^^^^^ required by this bound in `IfCondition::then`
+
+error[E0277]: the trait bound `Live: IntoExpr` is not satisfied
+ --> tests/ui/fail/query/live_in_block.rs:6:33
+  |
+6 |     let _ = Expr::field("a").eq(Live::all().from("person"));
+  |                              -- ^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `SurrealValue` is not implemented for `Live`
+  |                              |
+  |                              required by a bound introduced by this call
+  |
+  = help: the following other types implement trait `SurrealValue`:
+            &str
+            ()
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
+            (A, B, C, D, E, F, G)
+          and $N others
+  = note: required for `Live` to implement `IntoExpr`
+note: required by a bound in `Expr::eq`
+ --> $WORKSPACE/surrealdb_extra/src/query/expr/expr.rs
+  |
+  |     pub fn eq(self, other: impl IntoExpr) -> Self {
+  |                                 ^^^^^^^^ required by this bound in `Expr::eq`
+
+error[E0277]: the trait bound `surrealdb_extra::query::Target: From<Live>` is not satisfied
+ --> tests/ui/fail/query/live_in_block.rs:7:32
+  |
+7 |     let _ = Select::all().from(Live::all().from("person"));
+  |                           ---- ^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `From<Live>` is not implemented for `surrealdb_extra::query::Target`
+  |                           |
+  |                           required by a bound introduced by this call
+  |
+  = help: `surrealdb_extra::query::Target` implements trait `From<T>`:
+            From<&str>
+            From<Expr>
+            From<If>
+            From<IfElse>
+            From<Insert<D>>
+            From<Raw>
+            From<Relate<D>>
+            From<Upsert<D>>
+            From<std::string::String>
+            From<surrealdb_extra::query::Create<D>>
+            From<surrealdb_extra::query::Delete>
+            From<surrealdb_extra::query::Field>
+            From<surrealdb_extra::query::Select>
+            From<surrealdb_extra::query::Update<D>>
+            From<surrealdb_extra::surrealdb_types::RecordId>
+            From<surrealdb_extra::surrealdb_types::Table>
+  = note: required for `Live` to implement `Into<surrealdb_extra::query::Target>`
+  = note: required for `Live` to implement `IntoTargets`
+note: required by a bound in `SelectFields::from`
+ --> $WORKSPACE/surrealdb_extra/src/query/statement/select/select_fields.rs
+  |
+  |     pub fn from(self, targets: impl IntoTargets) -> Select {
+  |                                     ^^^^^^^^^^^ required by this bound in `SelectFields::from`

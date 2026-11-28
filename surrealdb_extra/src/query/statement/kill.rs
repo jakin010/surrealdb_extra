@@ -9,8 +9,21 @@ use crate::types::Uuid;
 ///
 /// A `Kill` is a [`TopLevelStatement`], not a
 /// [`Statement`](crate::query::Statement): a batch or a transaction takes
-/// it, a block or a subquery doesn't. `Debug` prints a bound id as
-/// `<redacted>`.
+/// it, a block, an `IF` branch or a subquery doesn't. `Debug` prints a
+/// bound id as `<redacted>`.
+///
+/// SurrealDB checks the id when the query runs: an id that names no live
+/// query fails with "Cannot execute KILL statement using id".
+///
+/// ```
+/// use surrealdb_extra::query::Kill;
+/// use surrealdb_extra::types::Uuid;
+///
+/// let query = Kill::new(Uuid::new_v4()).build()?;
+/// assert_eq!(query.sql(), "KILL $qb_0");
+/// assert_eq!(Kill::param("id").build()?.sql(), "KILL $id");
+/// # Ok::<(), surrealdb_extra::query::QueryError>(())
+/// ```
 #[derive(Clone)]
 pub struct Kill {
     id: Expr,
@@ -26,6 +39,10 @@ impl Kill {
     }
 
     /// Stops the live query whose id the parameter holds: `KILL $name`.
+    ///
+    /// An empty name makes `build` fail with [`QueryError::EmptyName`], and
+    /// a name with the generated variables' prefix with
+    /// [`QueryError::ReservedPrefix`].
     #[must_use]
     pub fn param(name: impl Into<String>) -> Self {
         Self {
@@ -134,6 +151,38 @@ mod tests {
         let debug = format!("{:?}", Kill::new(id));
         assert!(debug.contains("<redacted>"), "{debug}");
         assert!(!debug.contains(&id.to_string()), "{debug}");
+    }
+
+    #[test]
+    fn an_empty_param_name_fails_naming_kill() {
+        let error = Kill::param("").build().unwrap_err();
+        assert!(
+            matches!(error, QueryError::EmptyName { clause: "kill", .. }),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_param_name_with_the_reserved_prefix_fails() {
+        let error = Kill::param("qb_x").build().unwrap_err();
+        assert!(
+            matches!(&error, QueryError::ReservedPrefix { name, prefix } if name == "qb_x" && prefix == "qb_"),
+            "{error:?}"
+        );
+        let error = Kill::param("app_x")
+            .build_with(BuildOptions::new().prefix("app"))
+            .unwrap_err();
+        assert!(
+            matches!(&error, QueryError::ReservedPrefix { name, .. } if name == "app_x"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_kill_binds_its_id() {
+        let id = Uuid::new_v4();
+        let query = Kill::new(id).build().unwrap();
+        assert_eq!(query.variables().len(), 1);
     }
 
     #[test]
