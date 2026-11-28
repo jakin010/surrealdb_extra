@@ -214,9 +214,9 @@ impl<D: DataState> Create<D> {
     ///
     /// Fails with the [`QueryError`] that [`build`](Self::build) returns.
     #[cfg(feature = "surrealdb")]
-    pub fn db<'c, C: surrealdb::Connection>(
-        self, db: &'c surrealdb::Surreal<C>,
-    ) -> Result<surrealdb::method::Query<'c, C>, QueryError> {
+    pub fn db<C: surrealdb::Connection>(
+        self, db: &surrealdb::Surreal<C>,
+    ) -> Result<surrealdb::method::Query<'_, C>, QueryError> {
         Ok(self.build()?.db(db))
     }
 

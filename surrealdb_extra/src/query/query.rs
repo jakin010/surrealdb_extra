@@ -45,9 +45,9 @@ impl Query {
     ///
     /// Chain more `.query(..)` and `.bind(..)` calls before awaiting it.
     #[cfg(feature = "surrealdb")]
-    pub fn db<'c, C: surrealdb::Connection>(
-        self, db: &'c surrealdb::Surreal<C>,
-    ) -> surrealdb::method::Query<'c, C> {
+    pub fn db<C: surrealdb::Connection>(
+        self, db: &surrealdb::Surreal<C>,
+    ) -> surrealdb::method::Query<'_, C> {
         db.query(self.sql).bind(self.variables)
     }
 }
