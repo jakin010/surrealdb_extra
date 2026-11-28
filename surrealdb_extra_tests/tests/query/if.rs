@@ -299,7 +299,7 @@ fn an_error_in_a_branch_is_the_build_error() {
         .build()
         .unwrap_err();
     assert!(
-        matches!(&error, QueryError::ReservedPrefix { name, .. } if name == "qb_0"),
+        matches!(&error, QueryError::ReservedPrefix { name, prefix, .. } if name == "qb_0" && prefix == "qb_"),
         "{error}"
     );
 }

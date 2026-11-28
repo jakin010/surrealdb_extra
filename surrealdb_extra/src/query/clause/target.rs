@@ -62,7 +62,9 @@ impl Target {
         Ok(())
     }
 
-    fn render(&self, writer: &mut SqlWriter, clause: &'static str) -> Result<(), QueryError> {
+    pub(crate) fn render(
+        &self, writer: &mut SqlWriter, clause: &'static str,
+    ) -> Result<(), QueryError> {
         match &self.kind {
             Kind::Table(name) => {
                 if name.is_empty() {

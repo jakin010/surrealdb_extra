@@ -93,6 +93,7 @@ impl SqlWriter {
         if name.starts_with(GENERATED_PREFIX) {
             return Err(QueryError::ReservedPrefix {
                 name: name.to_string(),
+                prefix: GENERATED_PREFIX.to_string(),
             });
         }
         if self.let_names.contains(name) {
@@ -663,7 +664,8 @@ mod tests {
             assert_eq!(
                 error,
                 QueryError::ReservedPrefix {
-                    name: reserved.to_string()
+                    name: reserved.to_string(),
+                    prefix: "qb_".to_string(),
                 }
             );
             assert!(writer.finish().variables().is_empty());

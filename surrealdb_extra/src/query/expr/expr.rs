@@ -389,7 +389,10 @@ impl Expr {
                     });
                 }
                 if name.starts_with(GENERATED_PREFIX) {
-                    return Err(QueryError::ReservedPrefix { name: name.clone() });
+                    return Err(QueryError::ReservedPrefix {
+                        name: name.clone(),
+                        prefix: GENERATED_PREFIX.to_string(),
+                    });
                 }
                 writer.push_parameter_name(name);
             }
@@ -1228,7 +1231,7 @@ mod tests {
         let nested = Expr::field("a").eq(Expr::param("qb_x").part("id"));
         assert!(matches!(
             built(&nested),
-            Err(QueryError::ReservedPrefix { name }) if name == "qb_x"
+            Err(QueryError::ReservedPrefix { name, prefix }) if name == "qb_x" && prefix == "qb_"
         ));
     }
 
@@ -1308,7 +1311,7 @@ mod tests {
             assert!(
                 matches!(
                     &error,
-                    QueryError::ReservedPrefix { name: reported }
+                    QueryError::ReservedPrefix { name: reported, .. }
                         | QueryError::InvalidBindName { name: reported }
                         if reported == name
                 ),

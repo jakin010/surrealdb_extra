@@ -1,5 +1,6 @@
 use std::fmt;
 
+use super::sql_writer::GENERATED_PREFIX;
 use crate::types::{Error, ValidationError};
 
 /// Why `build` refused a query.
@@ -28,11 +29,14 @@ pub enum QueryError {
         /// The clause or call that got the empty list, such as `fetch`.
         clause: &'static str,
     },
-    /// A user variable starts with `qb_`, the prefix of generated variables.
+    /// A user variable starts with a reserved prefix: `qb_`, the prefix of
+    /// generated variables.
     #[non_exhaustive]
     ReservedPrefix {
         /// The variable name.
         name: String,
+        /// The reserved prefix the name starts with, such as `qb_`.
+        prefix: String,
     },
     /// A bind name isn't an identifier: `[A-Za-z_][A-Za-z0-9_]*`.
     #[non_exhaustive]
@@ -76,6 +80,29 @@ pub enum QueryError {
     /// A batch has no statements.
     #[non_exhaustive]
     EmptyBatch,
+    /// A row of values has a different length than the field list.
+    #[non_exhaustive]
+    RowLength {
+        /// How many fields the field list names.
+        expected: usize,
+        /// How many values the row has.
+        found: usize,
+        /// The row's position, counting from 0.
+        row: usize,
+    },
+    /// An object literal has the same key twice.
+    #[non_exhaustive]
+    DuplicateKey {
+        /// The key.
+        key: String,
+    },
+    /// A prefix for generated variables isn't an identifier
+    /// (`[A-Za-z_][A-Za-z0-9_]*`) or starts with `qb_`.
+    #[non_exhaustive]
+    InvalidPrefix {
+        /// The prefix.
+        prefix: String,
+    },
 }
 
 impl fmt::Display for QueryError {
@@ -98,10 +125,10 @@ impl fmt::Display for QueryError {
                     "empty list in `{clause}`, which needs at least one item"
                 )
             }
-            Self::ReservedPrefix { name } => {
+            Self::ReservedPrefix { name, prefix } => {
                 write!(
                     formatter,
-                    "variable `{name}` uses the reserved prefix `qb_`"
+                    "variable `{name}` uses the reserved prefix `{prefix}`"
                 )
             }
             Self::InvalidBindName { name } => write!(
@@ -135,6 +162,30 @@ impl fmt::Display for QueryError {
             ),
             Self::EmptyBatch => {
                 formatter.write_str("empty batch, which needs at least one statement")
+            }
+            Self::RowLength {
+                expected,
+                found,
+                row,
+            } => write!(
+                formatter,
+                "expected {expected} values in row {row}, found {found}"
+            ),
+            Self::DuplicateKey { key } => write!(formatter, "duplicate key `{key}` in object"),
+            Self::InvalidPrefix { prefix } => {
+                if prefix.is_empty() {
+                    formatter.write_str("empty prefix for generated variables")
+                } else if prefix.starts_with(GENERATED_PREFIX) {
+                    write!(
+                        formatter,
+                        "prefix `{prefix}` starts with the reserved `{GENERATED_PREFIX}`"
+                    )
+                } else {
+                    write!(
+                        formatter,
+                        "prefix `{prefix}` is not an identifier: expected `[A-Za-z_][A-Za-z0-9_]*`"
+                    )
+                }
             }
         }
     }
@@ -180,7 +231,10 @@ mod tests {
                 "empty list in `fetch`, which needs at least one item",
             ),
             (
-                QueryError::ReservedPrefix { name: name("qb_x") },
+                QueryError::ReservedPrefix {
+                    name: name("qb_x"),
+                    prefix: name("qb_"),
+                },
                 "variable `qb_x` uses the reserved prefix `qb_`",
             ),
             (
@@ -216,6 +270,46 @@ mod tests {
             (
                 QueryError::EmptyBatch,
                 "empty batch, which needs at least one statement",
+            ),
+            (
+                QueryError::RowLength {
+                    expected: 2,
+                    found: 3,
+                    row: 1,
+                },
+                "expected 2 values in row 1, found 3",
+            ),
+            (
+                QueryError::RowLength {
+                    expected: 2,
+                    found: 0,
+                    row: 0,
+                },
+                "expected 2 values in row 0, found 0",
+            ),
+            (
+                QueryError::DuplicateKey { key: name("name") },
+                "duplicate key `name` in object",
+            ),
+            (
+                QueryError::DuplicateKey { key: name("") },
+                "duplicate key `` in object",
+            ),
+            (
+                QueryError::InvalidPrefix { prefix: name("") },
+                "empty prefix for generated variables",
+            ),
+            (
+                QueryError::InvalidPrefix {
+                    prefix: name("a b"),
+                },
+                "prefix `a b` is not an identifier: expected `[A-Za-z_][A-Za-z0-9_]*`",
+            ),
+            (
+                QueryError::InvalidPrefix {
+                    prefix: name("qb_x"),
+                },
+                "prefix `qb_x` starts with the reserved `qb_`",
             ),
         ];
 

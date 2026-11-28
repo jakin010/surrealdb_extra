@@ -303,7 +303,8 @@ mod tests {
         assert_eq!(
             error,
             QueryError::ReservedPrefix {
-                name: "qb_9".to_string()
+                name: "qb_9".to_string(),
+                prefix: "qb_".to_string(),
             }
         );
     }

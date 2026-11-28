@@ -107,7 +107,7 @@ fn each_name_rule_fails_with_a_message_naming_the_variable() {
     assert_eq!(error.to_string(), "empty variable name in `let`");
 
     let error = Let::new("qb_x", 1).build().unwrap_err();
-    assert!(matches!(error, QueryError::ReservedPrefix { .. }));
+    assert!(matches!(&error, QueryError::ReservedPrefix { prefix, .. } if prefix == "qb_"));
     assert_eq!(
         error.to_string(),
         "variable `qb_x` uses the reserved prefix `qb_`"

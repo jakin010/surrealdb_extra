@@ -105,6 +105,7 @@ impl Let {
         if self.name.starts_with(GENERATED_PREFIX) {
             return Err(QueryError::ReservedPrefix {
                 name: self.name.clone(),
+                prefix: GENERATED_PREFIX.to_string(),
             });
         }
         if PROTECTED_NAMES.contains(&self.name.as_str()) {
@@ -282,7 +283,8 @@ mod tests {
             assert_eq!(
                 error,
                 QueryError::ReservedPrefix {
-                    name: name.to_string()
+                    name: name.to_string(),
+                    prefix: "qb_".to_string(),
                 }
             );
             assert!(error.to_string().contains(&format!("`{name}`")));

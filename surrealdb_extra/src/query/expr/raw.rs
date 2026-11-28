@@ -199,7 +199,7 @@ mod tests {
         for name in ["qb_x", "qb_0", "qb_"] {
             let error = built(&Raw::new("1").bind(name, 1_i64)).unwrap_err();
             assert!(
-                matches!(&error, QueryError::ReservedPrefix { name: reported } if reported == name),
+                matches!(&error, QueryError::ReservedPrefix { name: reported, prefix } if reported == name && prefix == "qb_"),
                 "{name}: {error:?}"
             );
             assert_eq!(

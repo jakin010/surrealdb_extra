@@ -7,6 +7,7 @@ mod order;
 mod order_by;
 mod returning;
 mod selection;
+mod table_ref;
 mod target;
 
 pub(crate) use assignment::Assignment;
@@ -18,4 +19,5 @@ pub use order::Order;
 pub(crate) use order_by::OrderBy;
 pub use returning::Returning;
 pub use selection::Selection;
+pub use table_ref::TableRef;
 pub use target::{IntoTargets, Target};
