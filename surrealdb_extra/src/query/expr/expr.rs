@@ -318,7 +318,8 @@ impl Expr {
     /// `name.uppercase()`. An empty name makes `build`
     /// fail with [`QueryError::EmptyName`]. A receiver that is an operator
     /// expression, a [`Raw`] fragment, or a value written into the text as
-    /// a range or with a leading `-` (`-Infinity`) is put in parentheses.
+    /// a range, an open record-id range or with a leading `-` (`-Infinity`)
+    /// is put in parentheses.
     ///
     /// After a field path over an array the method applies to each element:
     /// `$a.b.len()` gives one length per element. Use
@@ -790,15 +791,17 @@ impl Expr {
 
     /// Whether the receiver of a method needs parentheses: an operation, or
     /// a value written as text that SurrealDB would read differently before
-    /// `.name()`: `-Infinity.len()` negates `Infinity.len()`, and `1..3.x()`
-    /// calls the method on `3`.
+    /// `.name()`: `-Infinity.len()` negates `Infinity.len()`, `1..3.x()`
+    /// calls the method on `3`, and an open record-id range fails to parse
+    /// (`person:1...x()`).
     fn is_grouped_receiver(&self, writer: &SqlWriter) -> bool {
         let value = match &self.node {
             Node::Inline(value) => value,
             Node::Value(value) if writer.inlines_values() => value,
             _ => return self.is_operation(),
         };
-        matches!(value, Value::Range(_)) || SqlWriter::inlined_text(value).starts_with('-')
+        let text = SqlWriter::inlined_text(value);
+        matches!(value, Value::Range(_)) || text.starts_with('-') || text.ends_with("..")
     }
 
     /// Writes the expression as the whole value of a per-row clause, such
@@ -2260,6 +2263,22 @@ mod tests {
                 "(1..3).len()",
             ),
             (Expr::inline(5_i64), false, "5.len()"),
+            (
+                Expr::inline(RecordId::new(
+                    "person",
+                    crate::types::RecordIdKeyRange::from(1_i64..),
+                )),
+                false,
+                "(person:1..).len()",
+            ),
+            (
+                Expr::inline(RecordId::new(
+                    "person",
+                    crate::types::RecordIdKeyRange::from(1_i64..3),
+                )),
+                false,
+                "person:1..3.len()",
+            ),
             (Expr::inline("-a"), false, "'-a'.len()"),
             (Expr::field("a"), false, "a.len()"),
             (Expr::param("a"), false, "$a.len()"),

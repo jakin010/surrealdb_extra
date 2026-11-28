@@ -1,0 +1,25 @@
+error[E0277]: the trait bound `Live: Statement` is not satisfied
+ --> tests/ui/fail/query/live_in_statements.rs:4:41
+  |
+4 |     let _ = Statements::new().statement(Live::all().from("person"));
+  |                               --------- ^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Statement` is not implemented for `Live`
+  |                               |
+  |                               required by a bound introduced by this call
+  |
+  = help: the following other types implement trait `Statement`:
+            Expr
+            For
+            If
+            IfElse
+            Insert<D>
+            Let
+            Raw
+            Relate<D>
+          and $N others
+note: required by a bound in `Statements::statement`
+ --> $WORKSPACE/surrealdb_extra/src/query/statement/statements.rs
+  |
+  |     pub fn statement(
+  |            --------- required by a bound in this associated function
+  |         mut self, statement: impl Statement + fmt::Debug + Send + Sync + 'static,
+  |                                   ^^^^^^^^^ required by this bound in `Statements::statement`

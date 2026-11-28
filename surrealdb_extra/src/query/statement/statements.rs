@@ -57,12 +57,31 @@ pub struct Statements {
 
 impl Statements {
     /// An empty `Statements`; add at least one statement before building.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::{Batch, Statements, Throw};
+    ///
+    /// let query = Batch::new().statement(Statements::new().statement(Throw::new("x"))).build()?;
+    /// assert_eq!(query.sql(), "THROW $qb_0;");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Adds a statement after the ones added before.
+    /// Adds a statement after the ones added before. Another `Statements`
+    /// renders flat in its place.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::{Batch, Expr, Let, Statements};
+    ///
+    /// let inner = Statements::new().statement(Let::new("a", 1));
+    /// let outer = Statements::new().statement(inner).statement(Expr::param("a"));
+    /// let query = Batch::new().statement(outer).build()?;
+    /// assert_eq!(query.sql(), "LET $a = $qb_0; $a;");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
     #[must_use]
     pub fn statement(
         mut self, statement: impl Statement + fmt::Debug + Send + Sync + 'static,

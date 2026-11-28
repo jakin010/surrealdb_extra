@@ -1940,3 +1940,60 @@ fn an_empty_method_name_fails_naming_the_clause() {
     );
     assert_eq!(error.to_string(), "empty method name in `value`");
 }
+
+#[test]
+fn grouping_a_graph_path_gives_the_same_result_where_the_docs_say_and_a_method_after_a_field_maps_per_element()
+ {
+    run(async {
+        // A field after a grouped graph path: the same either way.
+        let bare = run_alone(GRAPH, from_a().part("n"), "person:a->likes->person.n").await?;
+        let grouped = run_alone(
+            GRAPH,
+            Expr::group(from_a()).part("n"),
+            "(person:a->likes->person).n",
+        )
+        .await?;
+        assert_eq!(bare, grouped);
+        assert_eq!(bare, vec![2_i64, 3].into_value());
+        // `.*`: the same either way.
+        let bare = run_alone(GRAPH, from_a().all(), "person:a->likes->person.*").await?;
+        let grouped = run_alone(
+            GRAPH,
+            Expr::group(from_a()).all(),
+            "(person:a->likes->person).*",
+        )
+        .await?;
+        assert_eq!(bare, grouped);
+        // A graph path, a field, then a method: per element unless grouped.
+        let bare = run_alone(
+            GRAPH,
+            from_a().part("n").call_method("to_string"),
+            "person:a->likes->person.n.to_string()",
+        )
+        .await?;
+        let grouped = run_alone(
+            GRAPH,
+            Expr::group(from_a().part("n")).call_method("to_string"),
+            "(person:a->likes->person.n).to_string()",
+        )
+        .await?;
+        assert_eq!(bare, vec!["2", "3"].into_value());
+        assert_eq!(grouped, text("[2, 3]"));
+        Ok(())
+    });
+}
+
+#[test]
+fn a_method_on_an_open_record_id_range_is_grouped_and_runs() {
+    run(async {
+        let range = RecordId::new("person", surrealdb::types::RecordIdKeyRange::from(1_i64..));
+        let value = run_alone(
+            "",
+            Expr::inline(range).call_method("to_string"),
+            "(person:1..).to_string()",
+        )
+        .await?;
+        assert_eq!(value, text("person:1.."));
+        Ok(())
+    });
+}

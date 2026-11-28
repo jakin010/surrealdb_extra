@@ -3,7 +3,7 @@ use std::time::Duration;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use surrealdb_extra::query::{
-    DataState, Expr, Field, Query, Returning, Select, Selection, Target, Update,
+    DataState, Expr, Field, Query, Raw, Returning, Select, Selection, Target, Update,
 };
 use surrealdb_extra::types::{Array, RecordId, RecordIdKeyRange, SurrealValue, Value, object};
 
@@ -736,6 +736,49 @@ fn merge_with_a_subquery_merges_its_result() {
         assert_eq!(
             record(&db, person(1)).await?,
             object! { m: 1_i64, n: 1_i64, name: "p1", tags: ["a"] }.into_value()
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn a_raw_document_renders_as_written_with_its_binding_and_runs() {
+    run(async {
+        let db = seeded().await?;
+        let update =
+            Update::new(person(1)).merge(Raw::new("{ bonus: $amount * 2 }").bind("amount", 4));
+        let query = update.clone().build()?;
+        assert_eq!(query.sql(), "UPDATE $qb_0 MERGE { bonus: $amount * 2 }");
+        assert_eq!(query.variables().get("amount"), Some(&4_i64.into_value()));
+        execute(&db, update).await?;
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { bonus: 8_i64, n: 1_i64, name: "p1", tags: ["a"] }.into_value()
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn a_function_call_as_the_whole_document_runs() {
+    run(async {
+        let db = seeded().await?;
+        let document = Expr::function(
+            "object::from_entries",
+            [Expr::array([Expr::array([
+                Expr::value("extra"),
+                Expr::field("n") + 1,
+            ])])],
+        );
+        let update = Update::new(person(1)).merge(document);
+        assert_eq!(
+            update.clone().build()?.sql(),
+            "UPDATE $qb_0 MERGE object::from_entries([[$qb_1, n + $qb_2]])"
+        );
+        execute(&db, update).await?;
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { extra: 2_i64, n: 1_i64, name: "p1", tags: ["a"] }.into_value()
         );
         Ok(())
     });

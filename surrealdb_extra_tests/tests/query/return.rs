@@ -486,6 +486,32 @@ fn a_return_in_an_if_used_as_a_value_fails_naming_the_clause_it_sits_in() {
             Let::new("v", returning_if(1).otherwise(Expr::value(2))).build(),
         ),
         ("let", Let::new("v", Expr::group(returning_if(1))).build()),
+        (
+            "where",
+            surrealdb_extra::query::Live::all()
+                .from("p")
+                .condition(Expr::field("n").eq(returning_if(1)))
+                .build(),
+        ),
+        (
+            "patch",
+            Update::new("p")
+                .patch(Expr::array([Expr::object([("value", returning_if(1))])]))
+                .build(),
+        ),
+        (
+            "replace",
+            Update::new("p")
+                .replace(Expr::object([("n", returning_if(1))]))
+                .build(),
+        ),
+        (
+            "values",
+            surrealdb_extra::query::Insert::into("p")
+                .fields(["n"])
+                .values([returning_if(1)])
+                .build(),
+        ),
         ("expression", (Expr::value(1) + returning_if(1)).build()),
     ];
     for (clause, built) in cases {

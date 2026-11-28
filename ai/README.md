@@ -8,6 +8,7 @@ What earlier tasks taught, so the next one doesn't repeat it. Design belongs in
 | [pitfalls.md](pitfalls.md) | What applies to every task, then tool and environment traps |
 | [lessons/2026-11-27-query-builder.md](lessons/2026-11-27-query-builder.md) | F-001 query builder: spec examples vs rules, parallel rounds in one worktree |
 | [lessons/2026-11-28-query-builder-2.md](lessons/2026-11-28-query-builder-2.md) | F-002 query builder 2: copies of private traits and helpers, docs vs database, a mid-build folder move |
+| [lessons/2026-11-28-query-builder-3.md](lessons/2026-11-28-query-builder-3.md) | F-003 query builder 3: sealed-trait methods in compiler hints, spec examples vs decisions, keyword names in examples |
 
 ## Adding a lesson
 
