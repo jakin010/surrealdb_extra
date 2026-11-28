@@ -1,7 +1,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use super::clause::{Assignment, Explain, IndexHint};
+use super::clause::{Assignment, Data, Explain, IndexHint};
 use super::sql_writer::SqlWriter;
 use super::statement::sealed::Sealed;
 use super::{
@@ -82,22 +82,6 @@ pub struct Update<D: DataState = NoData> {
     state: PhantomData<fn() -> D>,
 }
 
-#[derive(Clone, Debug)]
-enum Data {
-    None,
-    Set(Vec<Assignment>),
-    Unset(Vec<Field>),
-    Document { kind: DocumentKind, value: Expr },
-}
-
-#[derive(Clone, Copy, Debug)]
-enum DocumentKind {
-    Content,
-    Merge,
-    Patch,
-    Replace,
-}
-
 impl Update<NoData> {
     /// Updates one target or a list of them: tables, records (a record
     /// range too), paths, parameters, raw fragments or nested statements.
@@ -160,14 +144,14 @@ impl Update<NoData> {
     /// `CONTENT $qb_n`, the document bound as one variable.
     #[must_use]
     pub fn content(self, document: impl SurrealValue) -> Update<Document> {
-        self.document(DocumentKind::Content, document)
+        self.document(Data::content(document))
     }
 
     /// Merges the document into each record: `MERGE $qb_n`, the document
     /// bound as one variable.
     #[must_use]
     pub fn merge(self, document: impl SurrealValue) -> Update<Document> {
-        self.document(DocumentKind::Merge, document)
+        self.document(Data::merge(document))
     }
 
     /// Changes each record with JSON Patch operations, an array of objects
@@ -175,21 +159,19 @@ impl Update<NoData> {
     /// `PATCH $qb_n`, the array bound as one variable.
     #[must_use]
     pub fn patch(self, operations: impl SurrealValue) -> Update<Document> {
-        self.document(DocumentKind::Patch, operations)
+        self.document(Data::patch(operations))
     }
 
     /// Replaces each record with the document, keeping its id:
     /// `REPLACE $qb_n`, the document bound as one variable.
     #[must_use]
     pub fn replace(self, document: impl SurrealValue) -> Update<Document> {
-        self.document(DocumentKind::Replace, document)
+        self.document(Data::replace(document))
     }
 
-    fn document(self, kind: DocumentKind, value: impl SurrealValue) -> Update<Document> {
-        self.into_state(Data::Document {
-            kind,
-            value: Expr::value(value),
-        })
+    fn document(mut self, data: Data) -> Update<Document> {
+        self.data = data;
+        self.into_state()
     }
 }
 
@@ -328,14 +310,8 @@ impl<D: DataState> Update<D> {
     }
 
     fn assign(mut self, assignment: Assignment) -> Update<Assign> {
-        let assignments = match std::mem::replace(&mut self.data, Data::None) {
-            Data::Set(mut assignments) => {
-                assignments.push(assignment);
-                assignments
-            }
-            _ => vec![assignment],
-        };
-        self.into_state(Data::Set(assignments))
+        self.data.assign(assignment);
+        self.into_state()
     }
 
     fn unset_fields<I>(mut self, fields: I) -> Update<Unset>
@@ -343,51 +319,22 @@ impl<D: DataState> Update<D> {
         I: IntoIterator,
         I::Item: Into<Field>,
     {
-        let mut unset = match std::mem::replace(&mut self.data, Data::None) {
-            Data::Unset(unset) => unset,
-            _ => Vec::new(),
-        };
-        unset.extend(fields.into_iter().map(Into::into));
-        self.into_state(Data::Unset(unset))
+        self.data.unset(fields);
+        self.into_state()
     }
 
-    fn into_state<E: DataState>(self, data: Data) -> Update<E> {
+    fn into_state<E: DataState>(self) -> Update<E> {
         Update {
             only: self.only,
             targets: self.targets,
             index: self.index,
-            data,
+            data: self.data,
             condition: self.condition,
             returning: self.returning,
             timeout: self.timeout,
             explain: self.explain,
             state: PhantomData,
         }
-    }
-
-    fn render_data(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
-        match &self.data {
-            Data::None => {}
-            Data::Set(assignments) => {
-                writer.push_str(" SET ");
-                Assignment::render_all(assignments, writer)?;
-            }
-            Data::Unset(fields) => {
-                writer.push_str(" UNSET ");
-                Field::render_all(fields, writer, "unset")?;
-            }
-            Data::Document { kind, value } => {
-                let (keyword, clause) = match kind {
-                    DocumentKind::Content => (" CONTENT ", "content"),
-                    DocumentKind::Merge => (" MERGE ", "merge"),
-                    DocumentKind::Patch => (" PATCH ", "patch"),
-                    DocumentKind::Replace => (" REPLACE ", "replace"),
-                };
-                writer.push_str(keyword);
-                value.render(writer, clause)?;
-            }
-        }
-        Ok(())
     }
 }
 
@@ -437,7 +384,7 @@ impl<D: DataState> Sealed for Update<D> {
             writer.push_str(" ");
             index.render(writer)?;
         }
-        self.render_data(writer)?;
+        self.data.render(writer)?;
         if let Some(condition) = &self.condition {
             writer.push_str(" WHERE ");
             condition.render(writer, "where")?;

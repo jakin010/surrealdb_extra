@@ -1,4 +1,5 @@
 mod assignment;
+mod data;
 mod explain;
 mod group;
 mod index_hint;
@@ -9,6 +10,7 @@ mod selection;
 mod target;
 
 pub(crate) use assignment::Assignment;
+pub(crate) use data::Data;
 pub(crate) use explain::Explain;
 pub use group::Group;
 pub(crate) use index_hint::IndexHint;

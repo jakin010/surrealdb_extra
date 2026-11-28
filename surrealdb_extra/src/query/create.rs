@@ -244,7 +244,7 @@ impl<D: DataState> Sealed for Create<D> {
             Data::None => {}
             Data::Set(assignments) => {
                 writer.push_str(" SET ");
-                Assignment::render_all(assignments, writer)?;
+                Assignment::render_all(assignments, writer, "set")?;
             }
             Data::Content(document) => {
                 writer.push_str(" CONTENT ");
