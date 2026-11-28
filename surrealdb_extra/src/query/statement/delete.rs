@@ -17,7 +17,8 @@ use crate::types::{Duration, ToSql};
 ///
 /// By default SurrealDB returns nothing for a `DELETE`. `RETURN BEFORE`
 /// returns the deleted records; `RETURN AFTER` gives `NONE` for each deleted
-/// record, since the records are gone.
+/// record, since the records are gone. `RETURN VALUE ..` and `RETURN` with
+/// fields also read the gone record, so each value or field is `NONE`.
 ///
 /// Used as an expression or a target, it renders in parentheses, and its
 /// values number on from the outer query's.

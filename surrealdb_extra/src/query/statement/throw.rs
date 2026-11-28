@@ -4,13 +4,13 @@ use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::Sealed;
 use crate::query::{BuildOptions, Expr, IntoExpr, Query, QueryError, Statement};
 
-/// A `THROW` statement: renders `THROW value` and stops the query with an
-/// error.
+/// A `THROW` statement: renders `THROW value` and fails with an error.
 ///
 /// SurrealDB accepts any value, objects included, and returns the error
 /// "An error occurred: " followed by the value. Inside a transaction it
-/// fails the transaction. A builder such as a `Select` as the value renders
-/// in parentheses.
+/// fails the transaction. In a query without a transaction it fails only its
+/// own result: the later statements still run and keep their changes. A
+/// builder such as a `Select` as the value renders in parentheses.
 ///
 /// A `Throw` is a [`Statement`], not an expression: it can't be a value
 /// inside another statement.

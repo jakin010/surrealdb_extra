@@ -126,6 +126,12 @@ impl Transaction {
     /// with the SQL set and the variables bound (see
     /// [`Query::db_transaction`]).
     ///
+    /// SurrealDB doesn't nest transactions: inside the SDK transaction,
+    /// `BEGIN` fails with "Cannot BEGIN a transaction within a transaction"
+    /// and `COMMIT` with "Cannot COMMIT without starting a transaction". The
+    /// statements between them still run in the SDK transaction, which alone
+    /// decides whether their changes are kept.
+    ///
     /// # Errors
     ///
     /// Fails with the [`QueryError`] that [`build`](Self::build) returns.
