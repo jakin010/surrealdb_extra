@@ -7,7 +7,9 @@ use surrealdb_extra::query::{
 };
 use surrealdb_extra::types::{Array, RecordId, RecordIdKeyRange, SurrealValue, Value, object};
 
-use crate::embedded_db::{TestResult, fetch, fresh, record, run, select_value};
+use crate::embedded_db::{
+    TestResult, assert_variables, count, fetch, fresh, record, run, select_value,
+};
 
 /// A fresh database with `person:1` to `person:60`, each with `n` equal
 /// to its key, `tags: ["a"]` and `name: "p<key>"`.
@@ -554,6 +556,75 @@ fn an_or_inside_an_and_renders_in_parentheses_and_changes_exactly_the_matching_r
         let names: Vec<String> =
             select_value(&db, "SELECT VALUE name FROM person ORDER BY id").await?;
         assert_eq!(names, vec!["ann", "BOB", "cid", "dan", "EVE"]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_set_with_a_correlated_subquery_stores_each_persons_own_order_count() {
+    run(async {
+        let db = fresh().await?;
+        db.query(
+            "CREATE person:1, person:2, person:3;
+             CREATE order:1 SET customer = person:2;
+             CREATE order:2 SET customer = person:3;
+             CREATE order:3 SET customer = person:3;",
+        )
+        .await?
+        .check()?;
+        let orders = Select::all()
+            .from("order")
+            .condition(Expr::field("customer").eq(Expr::param("parent").part("id")));
+        let query = Update::new("person")
+            .set("orders", Expr::function("count", [orders]))
+            .returning(Returning::value(Expr::field("orders")))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "UPDATE person SET orders = count((SELECT * FROM `order` \
+             WHERE customer = $parent.id)) RETURN VALUE orders"
+        );
+        assert_variables(&query, &[]);
+
+        let mut returned: Vec<i64> = fetch(&db, query).await?;
+        returned.sort_unstable();
+        assert_eq!(returned, vec![0, 1, 2]);
+        let stored: Vec<i64> =
+            select_value(&db, "SELECT VALUE orders FROM person ORDER BY id").await?;
+        assert_eq!(stored, vec![0, 1, 2]);
+        Ok(())
+    });
+}
+
+#[test]
+fn an_explained_update_with_index_gives_a_plan_naming_the_index_and_changes_nothing() {
+    run(async {
+        let db = seeded().await?;
+        db.query("DEFINE INDEX idx_n ON person FIELDS n")
+            .await?
+            .check()?;
+        let query = Update::new("person")
+            .with_index(["idx_n"])
+            .set("big", true)
+            .condition(Expr::field("n").eq(5_i64))
+            .explain()
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "UPDATE person WITH INDEX idx_n SET big = $qb_0 WHERE n = $qb_1 EXPLAIN"
+        );
+        assert_variables(&query, &[true.into_value(), 5_i64.into_value()]);
+
+        let plan: Value = fetch(&db, query).await?;
+        assert!(format!("{plan:?}").contains("idx_n"), "{plan:?}");
+        let changed: Vec<Value> =
+            select_value(&db, "SELECT * FROM person WHERE big IS NOT NONE").await?;
+        assert_eq!(changed, Vec::<Value>::new());
+        assert_eq!(count(&db, "person").await?, 60);
+        assert_eq!(
+            record(&db, person(5)).await?,
+            object! { n: 5_i64, name: "p5", tags: ["a"] }.into_value()
+        );
         Ok(())
     });
 }
