@@ -1,8 +1,7 @@
 use std::fmt;
 
 use super::SelectFields;
-use super::select_fields::Projection;
-use crate::query::clause::{Explain, IndexHint, OrderBy};
+use crate::query::clause::{Explain, IndexHint, OrderBy, Projection};
 use crate::query::redacted::Redacted;
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::Sealed;

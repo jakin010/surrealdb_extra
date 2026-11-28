@@ -2,6 +2,7 @@ use std::fmt;
 
 use super::LiveFields;
 use super::live_fields::LiveProjection;
+use crate::query::clause::Projection;
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::Sealed;
 use crate::query::{
@@ -52,7 +53,9 @@ impl Live {
     /// Sends every field: `LIVE SELECT *`.
     #[must_use]
     pub fn all() -> LiveFields {
-        LiveFields::new(LiveProjection::Fields(vec![Selection::all()]))
+        LiveFields::new(LiveProjection::Projection(Projection::Fields(vec![
+            Selection::all(),
+        ])))
     }
 
     /// Sends the listed fields: `LIVE SELECT a, b`. An empty list makes
@@ -63,15 +66,17 @@ impl Live {
         I: IntoIterator,
         I::Item: Into<Selection>,
     {
-        LiveFields::new(LiveProjection::Fields(
+        LiveFields::new(LiveProjection::Projection(Projection::Fields(
             selections.into_iter().map(Into::into).collect(),
-        ))
+        )))
     }
 
     /// Sends one expression's value: `LIVE SELECT VALUE e`.
     #[must_use]
     pub fn value(expr: impl IntoExpr) -> LiveFields {
-        LiveFields::new(LiveProjection::Value(expr.into_expr()))
+        LiveFields::new(LiveProjection::Projection(Projection::Value(
+            expr.into_expr(),
+        )))
     }
 
     /// Sends each change as a JSON Patch: `LIVE SELECT DIFF`.

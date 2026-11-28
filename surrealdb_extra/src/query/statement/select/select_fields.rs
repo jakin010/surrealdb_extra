@@ -1,8 +1,8 @@
 use std::fmt;
 
 use super::Select;
-use crate::query::sql_writer::SqlWriter;
-use crate::query::{Expr, IntoTargets, QueryError, Selection};
+use crate::query::IntoTargets;
+use crate::query::clause::Projection;
 
 /// A `SELECT` that has its fields but no `FROM` yet.
 ///
@@ -15,13 +15,6 @@ use crate::query::{Expr, IntoTargets, QueryError, Selection};
 #[derive(Clone)]
 pub struct SelectFields {
     projection: Projection,
-}
-
-/// What a `SELECT` returns: a field list, or `VALUE` and one expression.
-#[derive(Clone, Debug)]
-pub(super) enum Projection {
-    Fields(Vec<Selection>),
-    Value(Expr),
 }
 
 impl SelectFields {
@@ -44,18 +37,6 @@ impl SelectFields {
     #[must_use]
     pub fn from_only(self, targets: impl IntoTargets) -> Select {
         Select::new(self.projection, true, targets.into_targets())
-    }
-}
-
-impl Projection {
-    pub(super) fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
-        match self {
-            Self::Fields(selections) => Selection::render_all(selections, writer, "fields"),
-            Self::Value(expr) => {
-                writer.push_str("VALUE ");
-                expr.render(writer, "value")
-            }
-        }
     }
 }
 

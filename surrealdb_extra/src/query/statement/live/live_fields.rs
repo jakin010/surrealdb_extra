@@ -1,8 +1,9 @@
 use std::fmt;
 
 use super::Live;
+use crate::query::clause::Projection;
 use crate::query::sql_writer::SqlWriter;
-use crate::query::{Expr, QueryError, Selection, TableRef};
+use crate::query::{QueryError, TableRef};
 
 /// A `LIVE SELECT` that has its fields but no `FROM` yet.
 ///
@@ -21,8 +22,7 @@ pub struct LiveFields {
 /// `DIFF`.
 #[derive(Clone, Debug)]
 pub(super) enum LiveProjection {
-    Fields(Vec<Selection>),
-    Value(Expr),
+    Projection(Projection),
     Diff,
 }
 
@@ -42,11 +42,7 @@ impl LiveFields {
 impl LiveProjection {
     pub(super) fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
         match self {
-            Self::Fields(selections) => Selection::render_all(selections, writer, "fields"),
-            Self::Value(expr) => {
-                writer.push_str("VALUE ");
-                expr.render(writer, "value")
-            }
+            Self::Projection(projection) => projection.render(writer),
             Self::Diff => {
                 writer.push_str("DIFF");
                 Ok(())
