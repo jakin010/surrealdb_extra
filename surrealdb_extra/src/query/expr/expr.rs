@@ -118,9 +118,11 @@ impl Expr {
         }
     }
 
-    /// A value written into the text through its [`ToSql`] form instead of
-    /// being bound: `Expr::inline(18)` renders `18`, and a string is quoted
-    /// and escaped.
+    /// A value written into the text instead of being bound:
+    /// `Expr::inline(18)` renders `18`, and a string is quoted and escaped.
+    /// It is written as [`BuildOptions::inline_trusted_values`] writes
+    /// values, so a table renders `type::table('person')`, alone or inside
+    /// an array or object, and never reads as a field.
     pub fn inline(value: impl SurrealValue) -> Self {
         match value.into_value() {
             Value::None => Self::none(),
@@ -546,7 +548,7 @@ impl Expr {
         match &self.node {
             Node::Field(field) => field.render(writer, clause)?,
             Node::Value(value) => writer.push_value(value.clone()),
-            Node::Inline(value) => writer.push_str(&value.to_sql()),
+            Node::Inline(value) => writer.push_inlined(value),
             Node::Param(name) => {
                 if name.is_empty() {
                     return Err(QueryError::EmptyName {
@@ -963,6 +965,19 @@ mod tests {
         assert_unbound(&Expr::inline(42_i64), "42");
         assert_unbound(&Expr::inline("tobie".to_string()), "'tobie'");
         assert_unbound(&Expr::inline(true), "true");
+    }
+
+    #[test]
+    fn an_inlined_table_renders_as_type_table_alone_and_nested() {
+        use crate::types::Table;
+        assert_unbound(
+            &Expr::inline(Table::from("person")),
+            "type::table('person')",
+        );
+        assert_unbound(
+            &Expr::inline(vec![Table::from("person").into_value(), 1_i64.into_value()]),
+            "[type::table('person'), 1]",
+        );
     }
 
     #[test]

@@ -151,7 +151,7 @@ impl SqlWriter {
     /// as a field, and writes some object keys and record ids SurrealDB
     /// can't parse. A table becomes `type::table('name')`, and arrays,
     /// objects and record ids are walked so their parts are fixed too.
-    fn push_inlined(&mut self, value: &Value) {
+    pub(crate) fn push_inlined(&mut self, value: &Value) {
         match value {
             Value::Table(table) => {
                 self.sql.push_str("type::table(");

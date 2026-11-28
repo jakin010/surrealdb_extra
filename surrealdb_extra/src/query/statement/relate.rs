@@ -254,6 +254,10 @@ impl<D: DataState> Relate<D> {
     /// `RELATE OR UPDATE`. It matters with an edge given as a
     /// [`RecordId`]. The update can't change the edge's ends: SurrealDB
     /// fails when `from` or `to` differs from the existing edge's.
+    ///
+    /// On SurrealDB 4.0 a plain `RELATE` to an existing edge id with the
+    /// same ends updates that edge too. `or_update()` states the intent,
+    /// so the query doesn't depend on that behaviour.
     #[must_use]
     pub fn or_update(mut self) -> Self {
         self.or_update = true;

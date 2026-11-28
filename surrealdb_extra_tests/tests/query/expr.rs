@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
-use surrealdb::types::{RecordId, SurrealValue, Value};
+use surrealdb::types::{RecordId, SurrealValue, Table, Value};
 use surrealdb_extra::query::{
     Batch, Block, Create, Expr, Field, GraphStep, If, Order, Query, QueryError, Select, Selection,
 };
@@ -115,6 +115,27 @@ fn inlined_values_are_text_and_read_back_the_same() {
             let values: Vec<Value> = fetch(&db, query).await?;
             assert_eq!(values, vec![value], "{rendered}");
         }
+        Ok(())
+    });
+}
+
+#[test]
+fn an_inlined_table_is_a_table_not_a_field() {
+    run(async {
+        let db = seeded().await?;
+        let table = Table::from("person");
+        let query = Select::value(Expr::inline(table.clone()))
+            .from("p")
+            .build()?;
+        assert!(query.variables().is_empty(), "{}", query.sql());
+        assert_eq!(query.sql(), "SELECT VALUE type::table('person') FROM p");
+        let values: Vec<Value> = fetch(&db, query).await?;
+        assert!(!values.is_empty());
+        assert!(
+            values
+                .iter()
+                .all(|value| *value == table.clone().into_value())
+        );
         Ok(())
     });
 }
