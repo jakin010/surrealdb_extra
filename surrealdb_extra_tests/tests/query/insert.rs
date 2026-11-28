@@ -80,6 +80,46 @@ fn the_first_section_6_example_inserts_then_updates_through_input() {
 }
 
 #[test]
+fn on_duplicate_with_all_four_operators_updates_the_existing_record() {
+    run(async {
+        let db = fresh().await?;
+        db.query("CREATE person:1 SET name = 'old', visits = 5, score = 10, tags = ['a', 'b']")
+            .await?
+            .check()?;
+        let query = Insert::into("person")
+            .value(object! { id: 1, name: "new" })
+            .on_duplicate_set("name", Expr::param("input").part("name"))
+            .on_duplicate_set_add("visits", 1)
+            .on_duplicate_set_subtract("score", 3)
+            .on_duplicate_set_add_unique("tags", "b")
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "INSERT INTO person $qb_0 ON DUPLICATE KEY UPDATE name = $input.name, \
+             visits += $qb_1, score -= $qb_2, tags +?= $qb_3"
+        );
+        let rows: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(ids_of(rows), vec![person(1).into_value()]);
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { name: "new", visits: 6, score: 7, tags: vec!["a", "b"] }.into_value()
+        );
+
+        let query = Insert::into("person")
+            .value(object! { id: 1 })
+            .on_duplicate_set_add_unique("tags", "c")
+            .on_duplicate_set_subtract("tags", "a")
+            .build()?;
+        let _: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { name: "new", visits: 6, score: 7, tags: vec!["b", "c"] }.into_value()
+        );
+        Ok(())
+    });
+}
+
+#[test]
 fn the_second_section_6_example_skips_the_existing_id() {
     run(async {
         let insert = Insert::into("person")
