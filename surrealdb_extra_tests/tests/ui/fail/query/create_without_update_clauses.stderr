@@ -5,7 +5,7 @@ error[E0599]: no method named `unset` found for struct `surrealdb_extra::query::
   |                                   ^^^^^
   |
 help: there is a method `set` with a similar name, but with different arguments
- --> $WORKSPACE/surrealdb_extra/src/query/create.rs
+ --> $WORKSPACE/surrealdb_extra/src/query/statement/create.rs
   |
   |     pub fn set(self, field: impl Into<Field>, value: impl IntoExpr) -> Create<Assign> {
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

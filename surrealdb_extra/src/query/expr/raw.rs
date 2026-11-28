@@ -3,7 +3,7 @@ use std::fmt;
 use super::{Expr, IntoExpr};
 use crate::query::redacted::RedactedMap;
 use crate::query::sql_writer::SqlWriter;
-use crate::query::statement::sealed::Sealed;
+use crate::query::statement::Sealed;
 use crate::query::{BuildOptions, Query, QueryError, Statement};
 use crate::types::{SurrealValue, Value};
 

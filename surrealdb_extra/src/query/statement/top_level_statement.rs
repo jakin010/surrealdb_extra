@@ -1,7 +1,7 @@
 use std::fmt;
 
-use super::sql_writer::SqlWriter;
-use super::{QueryError, Statement};
+use super::Statement;
+use super::statement::sealed;
 
 /// A statement that `statement(..)` adds to a [`Batch`](crate::query::Batch)
 /// or an [`OpenTransaction`](crate::query::OpenTransaction).
@@ -28,31 +28,8 @@ pub trait TopLevelStatement: sealed::Sealed {}
 
 impl<T: Statement> TopLevelStatement for T {}
 
-impl<T: Statement> sealed::Sealed for T {
-    #[expect(
-        private_interfaces,
-        reason = "only this crate implements or calls it; outside the crate the trait can't be named"
-    )]
-    fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
-        super::statement::sealed::Sealed::render(self, writer)
-    }
-}
-
 /// A statement that a batch or a transaction holds. Shared, not copied, on
 /// `clone`: a statement is never changed after it is added.
 pub(crate) trait BatchStatement: TopLevelStatement + fmt::Debug + Send + Sync {}
 
 impl<T: TopLevelStatement + fmt::Debug + Send + Sync> BatchStatement for T {}
-
-pub(crate) mod sealed {
-    use super::{QueryError, SqlWriter};
-
-    pub trait Sealed {
-        /// Writes the statement, without a trailing `;`.
-        #[expect(
-            private_interfaces,
-            reason = "only this crate implements or calls it; outside the crate the trait can't be named"
-        )]
-        fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError>;
-    }
-}

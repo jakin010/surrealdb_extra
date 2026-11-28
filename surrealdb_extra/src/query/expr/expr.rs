@@ -6,7 +6,7 @@ use super::operator::Operator;
 use super::{Field, IntoExpr, Raw};
 use crate::query::redacted::Redacted;
 use crate::query::sql_writer::{SqlWriter, is_identifier};
-use crate::query::statement::sealed::Sealed;
+use crate::query::statement::Sealed;
 use crate::query::{BuildOptions, Query, QueryError, Statement};
 use crate::types::{SurrealValue, Table, ToSql, Value};
 

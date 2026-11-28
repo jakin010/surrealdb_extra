@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::query::clause::Target;
 use crate::query::sql_writer::SqlWriter;
-use crate::query::statement::sealed::Sealed;
+use crate::query::statement::Sealed;
 use crate::query::{Block, BuildOptions, Expr, If, IntoExpr, Query, QueryError, Statement};
 
 /// An `IF` with its final `ELSE`: [`If::otherwise`] returns it, and it takes

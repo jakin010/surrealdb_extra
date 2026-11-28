@@ -1,29 +1,35 @@
 use std::fmt;
 
 use crate::query::sql_writer::SqlWriter;
-use crate::query::statement::sealed::Sealed;
-use crate::query::{Block, BuildOptions, Expr, IntoExpr, Query, QueryError, Statement};
+use crate::query::statement::Sealed;
+use crate::query::{BuildOptions, Expr, Query, QueryError, TopLevelStatement};
+use crate::types::Uuid;
 
-/// A `FOR` statement: renders `FOR $name IN iterable { .. }`.
+/// A `KILL` statement: stops a live query by its id.
 ///
-/// A `For` is a [`Statement`], not an expression. `Debug` prints each
-/// bound value as `<redacted>`.
+/// A `Kill` is a [`TopLevelStatement`], not a
+/// [`Statement`](crate::query::Statement): a batch or a transaction takes
+/// it, a block or a subquery doesn't. `Debug` prints a bound id as
+/// `<redacted>`.
 #[derive(Clone)]
-pub struct For {
-    name: String,
-    iterable: Expr,
-    body: Block,
+pub struct Kill {
+    id: Expr,
 }
 
-impl For {
-    /// A loop over `iterable` that runs `body` with `$name` set to each
-    /// element.
+impl Kill {
+    /// Stops the live query with this id: `KILL $qb_0`, the id bound.
     #[must_use]
-    pub fn new(name: impl Into<String>, iterable: impl IntoExpr, body: impl Into<Block>) -> Self {
+    pub fn new(id: impl Into<Uuid>) -> Self {
         Self {
-            name: name.into(),
-            iterable: iterable.into_expr(),
-            body: body.into(),
+            id: Expr::value(id.into()),
+        }
+    }
+
+    /// Stops the live query whose id the parameter holds: `KILL $name`.
+    #[must_use]
+    pub fn param(name: impl Into<String>) -> Self {
+        Self {
+            id: Expr::param(name),
         }
     }
 
@@ -78,30 +84,24 @@ impl For {
     }
 }
 
-impl Sealed for For {
+impl Sealed for Kill {
     #[expect(
         private_interfaces,
         reason = "only this crate implements or calls it; outside the crate the trait can't be named"
     )]
     fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
-        writer.push_str("FOR ");
-        writer.push_variable_name(&self.name, "for")?;
-        writer.push_str(" IN ");
-        self.iterable.render(writer, "for")?;
-        writer.push_str(" ");
-        self.body.render(writer)
+        writer.push_str("KILL ");
+        self.id.render(writer, "kill")
     }
 }
 
-impl Statement for For {}
+impl TopLevelStatement for Kill {}
 
-impl fmt::Debug for For {
+impl fmt::Debug for Kill {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("For")
-            .field("name", &self.name)
-            .field("iterable", &self.iterable)
-            .field("body", &self.body)
+            .debug_struct("Kill")
+            .field("id", &self.id)
             .finish()
     }
 }
@@ -109,37 +109,36 @@ impl fmt::Debug for For {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::query::{Batch, Break, TopLevelStatement};
+    use crate::query::{Batch, Transaction};
 
     #[test]
-    fn a_for_renders_its_name_iterable_and_body() {
-        let query = For::new("n", vec![1, 2], Break).build().unwrap();
-        assert_eq!(query.sql(), "FOR $n IN $qb_0 { BREAK }");
+    fn a_kill_renders_its_id() {
+        let query = Kill::new(Uuid::new_v4()).build().unwrap();
+        assert_eq!(query.sql(), "KILL $qb_0");
+        let query = Kill::param("id").build().unwrap();
+        assert_eq!(query.sql(), "KILL $id");
     }
 
     #[test]
-    fn an_empty_name_fails_naming_for() {
-        let error = For::new("", Expr::param("list"), Block::new())
-            .build()
-            .unwrap_err();
-        assert!(matches!(error, QueryError::EmptyName { clause: "for", .. }));
+    fn a_kill_is_a_top_level_statement() {
+        fn assert_top_level<T: TopLevelStatement>() {}
+        assert_top_level::<Kill>();
+        let batch = Batch::new().statement(Kill::param("id")).build().unwrap();
+        assert!(batch.sql().starts_with("KILL $id"), "{}", batch.sql());
+        let _ = Transaction::begin().statement(Kill::param("id")).commit();
     }
 
     #[test]
-    fn a_for_is_a_statement() {
-        fn assert_statement<T: Statement + TopLevelStatement>() {}
-        assert_statement::<For>();
-        let _ = Block::from(For::new("n", Expr::param("list"), Block::new()));
-        let batch = Batch::new()
-            .statement(For::new("n", Expr::param("list"), Block::new()))
-            .build()
-            .unwrap();
-        assert!(batch.sql().starts_with("FOR"), "{}", batch.sql());
+    fn debug_redacts_the_bound_id() {
+        let id = Uuid::new_v4();
+        let debug = format!("{:?}", Kill::new(id));
+        assert!(debug.contains("<redacted>"), "{debug}");
+        assert!(!debug.contains(&id.to_string()), "{debug}");
     }
 
     #[test]
-    fn a_for_is_send_and_sync() {
-        fn assert_send_sync<T: Send + Sync + Clone + std::fmt::Debug>() {}
-        assert_send_sync::<For>();
+    fn kill_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync + Clone + fmt::Debug>() {}
+        assert_send_sync::<Kill>();
     }
 }

@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::query::sql_writer::SqlWriter;
-use crate::query::statement::sealed::Sealed;
+use crate::query::statement::Sealed;
 use crate::query::{BuildOptions, Expr, IntoExpr, Query, QueryError, Statement};
 
 /// A `THROW` statement: renders `THROW value` and stops the query with an

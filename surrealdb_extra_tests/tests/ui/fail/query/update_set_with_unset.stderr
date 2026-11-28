@@ -7,7 +7,7 @@ error[E0599]: no method named `unset` found for struct `surrealdb_extra::query::
   |             method `unset` is available on `surrealdb_extra::query::Update`
   |
 help: there is a method `set` with a similar name, but with different arguments
- --> $WORKSPACE/surrealdb_extra/src/query/update.rs
+ --> $WORKSPACE/surrealdb_extra/src/query/statement/update.rs
   |
   |     pub fn set(self, field: impl Into<Field>, value: impl IntoExpr) -> Self {
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -21,7 +21,7 @@ error[E0599]: no method named `set` found for struct `surrealdb_extra::query::Up
   |             method `set` is available on `surrealdb_extra::query::Update`
   |
 help: there is a method `unset` with a similar name, but with different arguments
- --> $WORKSPACE/surrealdb_extra/src/query/update.rs
+ --> $WORKSPACE/surrealdb_extra/src/query/statement/update.rs
   |
   | /     pub fn unset<I>(self, fields: I) -> Self
   | |     where

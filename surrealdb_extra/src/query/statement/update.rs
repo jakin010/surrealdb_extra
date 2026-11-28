@@ -1,10 +1,10 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use super::clause::{Assignment, Data, Explain, IndexHint};
-use super::sql_writer::SqlWriter;
-use super::statement::sealed::Sealed;
-use super::{
+use crate::query::clause::{Assignment, Data, Explain, IndexHint};
+use crate::query::sql_writer::SqlWriter;
+use crate::query::statement::Sealed;
+use crate::query::{
     Assign, BuildOptions, DataState, Document, Expr, Field, IntoExpr, IntoTargets, NoData, Query,
     QueryError, Returning, Statement, Target, Unset,
 };

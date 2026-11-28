@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::query::clause::{Explain, IndexHint, Target};
 use crate::query::sql_writer::SqlWriter;
-use crate::query::statement::sealed::Sealed;
+use crate::query::statement::Sealed;
 use crate::query::{
     BuildOptions, Expr, IntoExpr, IntoTargets, Query, QueryError, Returning, Statement,
 };

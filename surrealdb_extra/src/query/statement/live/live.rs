@@ -3,7 +3,7 @@ use std::fmt;
 use super::LiveFields;
 use super::live_fields::LiveProjection;
 use crate::query::sql_writer::SqlWriter;
-use crate::query::top_level_statement::sealed::Sealed;
+use crate::query::statement::Sealed;
 use crate::query::{
     BuildOptions, IntoExpr, Query, QueryError, Selection, TableRef, TopLevelStatement,
 };

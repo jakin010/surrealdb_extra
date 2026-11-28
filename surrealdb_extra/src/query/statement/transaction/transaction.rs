@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use super::OpenTransaction;
 use crate::query::sql_writer::SqlWriter;
-use crate::query::top_level_statement::BatchStatement;
-use crate::query::top_level_statement::sealed::Sealed;
+use crate::query::statement::BatchStatement;
+use crate::query::statement::Sealed;
 use crate::query::{BuildOptions, Query, QueryError};
 
 /// A transaction ended by `COMMIT` or `CANCEL`: renders

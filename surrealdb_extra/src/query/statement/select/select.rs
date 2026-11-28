@@ -5,7 +5,7 @@ use super::select_fields::Projection;
 use crate::query::clause::{Explain, IndexHint, OrderBy};
 use crate::query::redacted::Redacted;
 use crate::query::sql_writer::SqlWriter;
-use crate::query::statement::sealed::Sealed;
+use crate::query::statement::Sealed;
 use crate::query::{
     BuildOptions, Expr, Field, Group, IntoExpr, Order, Query, QueryError, Selection, Statement,
     Target,

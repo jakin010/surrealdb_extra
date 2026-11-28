@@ -1,5 +1,5 @@
-use super::QueryError;
-use super::sql_writer::SqlWriter;
+use crate::query::QueryError;
+use crate::query::sql_writer::SqlWriter;
 
 /// A statement that can sit anywhere a statement goes: in a
 /// [`Block`](crate::query::Block), an `IF` branch, a subquery, a batch or a

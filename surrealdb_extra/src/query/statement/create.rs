@@ -4,7 +4,7 @@ use std::marker::PhantomData;
 use crate::query::clause::Assignment;
 use crate::query::redacted::Redacted;
 use crate::query::sql_writer::SqlWriter;
-use crate::query::statement::sealed::Sealed;
+use crate::query::statement::Sealed;
 use crate::query::{
     Assign, BuildOptions, Content, DataState, Expr, Field, IntoExpr, IntoTargets, NoData, Query,
     QueryError, Returning, Statement, Target,

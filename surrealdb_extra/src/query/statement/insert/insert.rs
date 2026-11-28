@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 
 use super::{InsertData, InsertInto, InsertValue};
 use crate::query::sql_writer::SqlWriter;
-use crate::query::statement::sealed::Sealed;
+use crate::query::statement::Sealed;
 use crate::query::{BuildOptions, Expr, IntoExpr, Query, QueryError, Statement, TableRef, Target};
 
 /// An `INSERT` statement.

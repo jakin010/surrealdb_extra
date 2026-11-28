@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::query::expr::NestedStatement;
 use crate::query::sql_writer::SqlWriter;
-use crate::query::statement::sealed::Sealed;
+use crate::query::statement::Sealed;
 use crate::query::{QueryError, Statement};
 
 /// The statements of one `IF` branch: renders `{ a; b }`, or `{}` when

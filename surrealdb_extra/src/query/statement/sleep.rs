@@ -1,18 +1,26 @@
 use std::fmt;
 
 use crate::query::sql_writer::SqlWriter;
-use crate::query::statement::sealed::Sealed;
+use crate::query::statement::Sealed;
 use crate::query::{BuildOptions, Query, QueryError, Statement};
+use crate::types::{Duration, ToSql};
 
-/// A `CONTINUE` statement.
-///
-/// It skips to the next element of the innermost `FOR` loop. SurrealDB
-/// fails at run time when it runs outside a loop; the type doesn't restrict
-/// where it goes.
-#[derive(Clone, Copy, Default)]
-pub struct Continue;
+/// A `SLEEP` statement: renders `SLEEP 500ms`, the duration written as
+/// text.
+#[derive(Clone)]
+pub struct Sleep {
+    duration: Duration,
+}
 
-impl Continue {
+impl Sleep {
+    /// A pause of `duration`.
+    #[must_use]
+    pub fn new(duration: impl Into<Duration>) -> Self {
+        Self {
+            duration: duration.into(),
+        }
+    }
+
     /// The SurrealQL text and its variables, or the first input that is
     /// wrong.
     ///
@@ -64,22 +72,26 @@ impl Continue {
     }
 }
 
-impl Sealed for Continue {
+impl Sealed for Sleep {
     #[expect(
         private_interfaces,
         reason = "only this crate implements or calls it; outside the crate the trait can't be named"
     )]
     fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
-        writer.push_str("CONTINUE");
+        writer.push_str("SLEEP ");
+        writer.push_str(&self.duration.to_sql());
         Ok(())
     }
 }
 
-impl Statement for Continue {}
+impl Statement for Sleep {}
 
-impl fmt::Debug for Continue {
+impl fmt::Debug for Sleep {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Continue")
+        formatter
+            .debug_struct("Sleep")
+            .field("duration", &self.duration)
+            .finish()
     }
 }
 
@@ -89,22 +101,29 @@ mod tests {
     use crate::query::{Batch, Block, TopLevelStatement};
 
     #[test]
-    fn continue_renders_its_keyword() {
-        assert_eq!(Continue.build().unwrap().sql(), "CONTINUE");
+    fn a_sleep_renders_its_duration_as_text() {
+        let query = Sleep::new(std::time::Duration::from_millis(500))
+            .build()
+            .unwrap();
+        assert_eq!(query.sql(), "SLEEP 500ms");
+        assert!(query.variables().is_empty());
     }
 
     #[test]
-    fn continue_is_a_statement() {
+    fn a_sleep_is_a_statement() {
         fn assert_statement<T: Statement + TopLevelStatement>() {}
-        assert_statement::<Continue>();
-        let _ = Block::from(Continue);
-        let batch = Batch::new().statement(Continue).build().unwrap();
-        assert!(batch.sql().starts_with("CONTINUE"), "{}", batch.sql());
+        assert_statement::<Sleep>();
+        let _ = Block::from(Sleep::new(std::time::Duration::from_secs(1)));
+        let batch = Batch::new()
+            .statement(Sleep::new(std::time::Duration::from_secs(1)))
+            .build()
+            .unwrap();
+        assert!(batch.sql().starts_with("SLEEP"), "{}", batch.sql());
     }
 
     #[test]
-    fn continue_is_send_and_sync() {
+    fn a_sleep_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync + Clone + std::fmt::Debug>() {}
-        assert_send_sync::<Continue>();
+        assert_send_sync::<Sleep>();
     }
 }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::Transaction;
 use super::transaction::TransactionEnd;
 use crate::query::TopLevelStatement;
-use crate::query::top_level_statement::BatchStatement;
+use crate::query::statement::BatchStatement;
 
 /// A transaction that is not ended yet, from
 /// [`Transaction::begin`](Transaction::begin).

@@ -74,64 +74,29 @@
 
 #![warn(missing_docs)]
 
-mod batch;
-mod r#break;
 mod build_options;
 mod clause;
-mod r#continue;
-mod create;
 mod data_state;
-mod delete;
 mod expr;
-mod r#for;
-mod r#if;
-mod insert;
-mod kill;
-mod r#let;
-mod live;
 mod query;
 mod query_error;
 mod redacted;
-mod relate;
-mod r#return;
-mod select;
-mod sleep;
 mod sql_writer;
 mod statement;
-mod throw;
-mod top_level_statement;
-mod transaction;
-mod update;
-mod upsert;
 
-pub use batch::Batch;
-pub use r#break::Break;
 pub use build_options::BuildOptions;
 pub use clause::{Group, IntoTargets, Order, Returning, Selection, TableRef, Target};
-pub use r#continue::Continue;
-pub use create::Create;
 pub use data_state::{Assign, Content, DataState, Document, NoData, Unset};
-pub use delete::Delete;
 pub use expr::{Expr, Field, GraphStep, IntoExpr, Raw};
-pub use r#for::For;
-pub use r#if::{Block, If, IfCondition, IfElse};
-pub use insert::{Insert, InsertData, InsertFields, InsertInto, InsertRows, InsertValue};
-pub use kill::Kill;
-pub use r#let::Let;
-pub use live::{Live, LiveFields};
 pub use query::Query;
 pub use query_error::QueryError;
-pub use relate::{Edge, Relate};
-pub use r#return::Return;
-pub use select::{Select, SelectFields};
-pub use sleep::Sleep;
 pub use sql_writer::escape_name;
-pub use statement::Statement;
-pub use throw::Throw;
-pub use top_level_statement::TopLevelStatement;
-pub use transaction::{OpenTransaction, Transaction};
-pub use update::Update;
-pub use upsert::Upsert;
+pub use statement::{
+    Batch, Block, Break, Continue, Create, Delete, Edge, For, If, IfCondition, IfElse, Insert,
+    InsertData, InsertFields, InsertInto, InsertRows, InsertValue, Kill, Let, Live, LiveFields,
+    OpenTransaction, Relate, Return, Select, SelectFields, Sleep, Statement, Throw,
+    TopLevelStatement, Transaction, Update, Upsert,
+};
 
 /// Builds a [`Raw`] from a `format!`-like text whose placeholders become
 /// bound variables, never text.

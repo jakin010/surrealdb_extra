@@ -1,9 +1,9 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use super::sql_writer::SqlWriter;
-use super::statement::sealed::Sealed;
-use super::{
+use crate::query::sql_writer::SqlWriter;
+use crate::query::statement::Sealed;
+use crate::query::{
     BuildOptions, DataState, Expr, IntoExpr, IntoTargets, NoData, Query, QueryError, Statement,
     Target,
 };
