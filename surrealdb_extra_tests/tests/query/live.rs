@@ -87,6 +87,44 @@ fn a_live_query_streams_a_created_record_and_kill_ends_it() {
 }
 
 #[test]
+fn a_live_query_streams_create_update_and_delete_in_order() {
+    run(async {
+        let db = with_person_table().await?;
+        let mut response = Live::all().from("person").db(&db)?.await?;
+        let mut stream = response.stream::<Notification<Value>>(0)?;
+
+        db.query("CREATE person:tobie SET name = 'Tobie';")
+            .await?
+            .check()?;
+        db.query("UPDATE person:tobie SET name = 'Tobias';")
+            .await?
+            .check()?;
+        db.query("DELETE person:tobie;").await?.check()?;
+
+        let created = next_notification(&mut stream).await?;
+        assert_eq!(created.action, Action::Create);
+        assert_eq!(
+            field(&created.data, "name"),
+            Some(&Value::from_t("Tobie".to_owned()))
+        );
+
+        let updated = next_notification(&mut stream).await?;
+        assert_eq!(updated.action, Action::Update);
+        assert_eq!(updated.query_id, created.query_id);
+        assert_eq!(
+            field(&updated.data, "name"),
+            Some(&Value::from_t("Tobias".to_owned()))
+        );
+
+        let deleted = next_notification(&mut stream).await?;
+        assert_eq!(deleted.action, Action::Delete);
+        assert_eq!(deleted.query_id, created.query_id);
+        assert_eq!(field(&deleted.data, "id"), field(&created.data, "id"));
+        Ok(())
+    });
+}
+
+#[test]
 fn the_section_6_example_streams_only_matching_records_with_fetched_links() {
     run(async {
         let db = with_person_table().await?;
