@@ -1,0 +1,58 @@
+error[E0599]: no method named `content` found for struct `Upsert<Document>` in the current scope
+ --> tests/ui/fail/query/upsert_two_data_clauses.rs:7:10
+  |
+5 |       let _ = Upsert::new("person")
+  |  _____________-
+6 | |         .merge(Value::None)
+7 | |         .content(Value::None);
+  | |         -^^^^^^^ method not found in `Upsert<Document>`
+  | |_________|
+  |
+  |
+  = note: the method was found for `Upsert`
+
+error[E0599]: no method named `set` found for struct `Upsert<Document>` in the current scope
+  --> tests/ui/fail/query/upsert_two_data_clauses.rs:10:10
+   |
+ 8 |       let _ = Upsert::new("person")
+   |  _____________-
+ 9 | |         .content(Value::None)
+10 | |         .set("name", "Tobie");
+   | |         -^^^ method not found in `Upsert<Document>`
+   | |_________|
+   |
+   |
+   = note: the method was found for
+           - `Upsert`
+           - `Upsert<Assign>`
+
+error[E0599]: no method named `merge` found for struct `Upsert<Assign>` in the current scope
+  --> tests/ui/fail/query/upsert_two_data_clauses.rs:13:10
+   |
+11 |       let _ = Upsert::new("person")
+   |  _____________-
+12 | |         .set("name", "Tobie")
+13 | |         .merge(Value::None);
+   | |         -^^^^^ method not found in `Upsert<Assign>`
+   | |_________|
+   |
+   |
+   = note: the method was found for `Upsert`
+
+error[E0599]: no method named `patch` found for struct `Upsert<Unset>` in the current scope
+  --> tests/ui/fail/query/upsert_two_data_clauses.rs:14:50
+   |
+14 |     let _ = Upsert::new("person").unset(["age"]).patch(Value::None);
+   |                                                  ^^^^^ method not found in `Upsert<Unset>`
+   |
+   = note: the method was found for `Upsert`
+
+error[E0599]: no method named `unset` found for struct `Upsert<Document>` in the current scope
+  --> tests/ui/fail/query/upsert_two_data_clauses.rs:15:56
+   |
+15 |     let _ = Upsert::new("person").replace(Value::None).unset(["age"]);
+   |                                                        ^^^^^ method not found in `Upsert<Document>`
+   |
+   = note: the method was found for
+           - `Upsert`
+           - `Upsert<Unset>`

@@ -1,0 +1,40 @@
+error[E0599]: no method named `unset` found for struct `Upsert<Assign>` in the current scope
+ --> tests/ui/fail/query/upsert_set_with_unset.rs:4:56
+  |
+4 |     let _ = Upsert::new("person").set("name", "Tobie").unset(["age"]);
+  |             ---------------------                      ^^^^^
+  |             |
+  |             method `unset` is available on `Upsert`
+  |
+help: there is a method `set` with a similar name, but with different arguments
+ --> $WORKSPACE/surrealdb_extra/src/query/statement/upsert.rs
+  |
+  |     pub fn set(self, field: impl Into<Field>, value: impl IntoExpr) -> Self {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `set` found for struct `Upsert<Unset>` in the current scope
+ --> tests/ui/fail/query/upsert_set_with_unset.rs:5:50
+  |
+5 |     let _ = Upsert::new("person").unset(["age"]).set("name", "Tobie");
+  |             ---------------------                ^^^
+  |             |
+  |             method `set` is available on `Upsert`
+  |
+help: there is a method `unset` with a similar name, but with different arguments
+ --> $WORKSPACE/surrealdb_extra/src/query/statement/upsert.rs
+  |
+  | /     pub fn unset<I>(self, fields: I) -> Self
+  | |     where
+  | |         I: IntoIterator,
+  | |         I::Item: Into<Field>,
+  | |_____________________________^
+
+error[E0599]: no method named `set_add` found for struct `Upsert<Unset>` in the current scope
+ --> tests/ui/fail/query/upsert_set_with_unset.rs:6:50
+  |
+6 |     let _ = Upsert::new("person").unset(["age"]).set_add("tags", "new");
+  |                                                  ^^^^^^^ method not found in `Upsert<Unset>`
+  |
+  = note: the method was found for
+          - `Upsert`
+          - `Upsert<Assign>`
