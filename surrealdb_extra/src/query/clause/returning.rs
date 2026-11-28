@@ -75,7 +75,7 @@ impl Returning {
             Self::Before => writer.push_str("BEFORE"),
             Self::Value(expr) => {
                 writer.push_str("VALUE ");
-                expr.render(writer, CLAUSE)?;
+                expr.render_whole_value(writer, CLAUSE)?;
             }
             Self::Fields(selections) => Selection::render_all(selections, writer, CLAUSE)?,
         }

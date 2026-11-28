@@ -292,7 +292,7 @@ impl<D: DataState> Sealed for Create<D> {
             }
             Data::Content(document) => {
                 writer.push_str(" CONTENT ");
-                document.render(writer, "content")?;
+                document.render_whole_value(writer, "content")?;
             }
         }
         if let Some(returning) = &self.returning {

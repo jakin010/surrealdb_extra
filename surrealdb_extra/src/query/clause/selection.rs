@@ -85,7 +85,7 @@ impl Selection {
     fn render(&self, writer: &mut SqlWriter, clause: &'static str) -> Result<(), QueryError> {
         match &self.item {
             Item::Field(field) => field.render(writer, clause)?,
-            Item::Expr(expr) => expr.render(writer, clause)?,
+            Item::Expr(expr) => expr.render_whole_value(writer, clause)?,
             Item::All => writer.push_str("*"),
         }
         if let Some(alias) = &self.alias {

@@ -15,7 +15,7 @@ impl Projection {
             Self::Fields(selections) => Selection::render_all(selections, writer, "fields"),
             Self::Value(expr) => {
                 writer.push_str("VALUE ");
-                expr.render(writer, "value")
+                expr.render_whole_value(writer, "value")
             }
         }
     }

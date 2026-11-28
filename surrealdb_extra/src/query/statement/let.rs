@@ -23,6 +23,12 @@ use crate::types::{Kind, ToSql};
 /// A `Let` is a [`Statement`], not an expression: it can't be a value
 /// inside another statement.
 ///
+/// An [`If`](crate::query::If) as the value can't end a branch with a
+/// [`Return`](crate::query::Return): SurrealDB would end the `LET` itself
+/// and leave the variable `NONE`, so building fails with
+/// [`QueryError::ReturnInValue`](crate::query::QueryError::ReturnInValue).
+/// End the branch with the value instead.
+///
 /// `Debug` prints each bound value as `<redacted>`.
 ///
 /// ```

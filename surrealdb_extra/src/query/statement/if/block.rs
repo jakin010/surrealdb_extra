@@ -14,7 +14,9 @@ use crate::query::{IntoExpr, QueryError, Statement};
 /// statement is the block's value.
 ///
 /// A single [`Statement`] turns into a block of one, so a branch takes
-/// either.
+/// either. A [`Return`](crate::query::Return) in the block of an `IF` used
+/// as a value follows the rule [`If`](crate::query::If) describes, also
+/// inside a nested block or `FOR` body.
 ///
 /// `Debug` prints each bound value as `<redacted>`.
 ///

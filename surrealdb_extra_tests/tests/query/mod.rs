@@ -15,6 +15,7 @@ mod relate;
 mod r#return;
 mod select;
 mod sleep;
+mod statements;
 mod subquery;
 mod table;
 mod throw;

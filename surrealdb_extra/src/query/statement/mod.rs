@@ -15,6 +15,7 @@ mod select;
 mod sleep;
 #[expect(clippy::module_inception, reason = "one file per type, named after it")]
 mod statement;
+mod statements;
 mod throw;
 mod top_level_statement;
 mod transaction;
@@ -38,6 +39,7 @@ pub use select::{Select, SelectFields};
 pub use sleep::Sleep;
 pub use statement::Statement;
 pub(crate) use statement::sealed::Sealed;
+pub use statements::Statements;
 pub use throw::Throw;
 pub(crate) use top_level_statement::BatchStatement;
 pub use top_level_statement::TopLevelStatement;

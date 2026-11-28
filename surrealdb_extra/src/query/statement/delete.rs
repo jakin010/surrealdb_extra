@@ -207,7 +207,7 @@ impl Sealed for Delete {
         }
         if let Some(condition) = &self.condition {
             writer.push_str(" WHERE ");
-            condition.render(writer, "where")?;
+            condition.render_whole_value(writer, "where")?;
         }
         if let Some(returning) = &self.returning {
             writer.push_str(" ");

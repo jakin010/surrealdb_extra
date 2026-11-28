@@ -93,7 +93,7 @@ impl Data {
                     DocumentKind::Replace => (" REPLACE ", "replace"),
                 };
                 writer.push_str(keyword);
-                value.render(writer, clause)?;
+                value.render_whole_value(writer, clause)?;
             }
         }
         Ok(())

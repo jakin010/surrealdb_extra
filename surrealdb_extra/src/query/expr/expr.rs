@@ -94,7 +94,12 @@ enum Node {
     },
     Not(Box<Expr>),
     Raw(Raw),
-    Subquery(Arc<dyn NestedStatement>),
+    Subquery {
+        statement: Arc<dyn NestedStatement>,
+        /// An `IF`, whose `RETURN`s end more than the `IF` when it is used
+        /// as a value.
+        is_conditional: bool,
+    },
     Object(Vec<(String, Expr)>),
     Array(Vec<Expr>),
     Group(Box<Expr>),
@@ -295,7 +300,7 @@ impl Expr {
     pub fn group(value: impl IntoExpr) -> Self {
         let value = value.into_expr();
         match value.node {
-            Node::Group(_) | Node::Subquery(_) => value,
+            Node::Group(_) | Node::Subquery { .. } => value,
             node => Self::from_node(Node::Group(Box::new(Self::from_node(node)))),
         }
     }
@@ -636,6 +641,7 @@ impl Expr {
     /// [`QueryError::InvalidPrefix`] for an invalid prefix.
     pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
         let mut writer = SqlWriter::from_options(options)?;
+        writer.mark_whole_value();
         self.render(&mut writer, "expression")?;
         Ok(writer.finish())
     }
@@ -645,7 +651,21 @@ impl Expr {
     pub(crate) fn from_statement(
         statement: impl Statement + fmt::Debug + Send + Sync + 'static,
     ) -> Self {
-        Self::from_node(Node::Subquery(Arc::new(statement)))
+        Self::from_node(Node::Subquery {
+            statement: Arc::new(statement),
+            is_conditional: false,
+        })
+    }
+
+    /// An `IF` statement nested as a value, which
+    /// [`render`](Self::render) tracks for the `RETURN`s inside it.
+    pub(crate) fn from_conditional_statement(
+        statement: impl Statement + fmt::Debug + Send + Sync + 'static,
+    ) -> Self {
+        Self::from_node(Node::Subquery {
+            statement: Arc::new(statement),
+            is_conditional: true,
+        })
     }
 
     /// Writes the expression, or fails on an empty field name or an invalid
@@ -654,6 +674,7 @@ impl Expr {
     pub(crate) fn render(
         &self, writer: &mut SqlWriter, clause: &'static str,
     ) -> Result<(), QueryError> {
+        let whole_value = writer.take_whole_value();
         match &self.node {
             Node::Field(field) => field.render(writer, clause)?,
             Node::Value(value) => writer.push_value(value.clone()),
@@ -705,9 +726,19 @@ impl Expr {
                 operand.render_grouped(writer, clause, operand.is_operation())?;
             }
             Node::Raw(raw) => raw.render(writer)?,
-            Node::Subquery(statement) => {
+            Node::Subquery {
+                statement,
+                is_conditional,
+            } => {
                 writer.push_str("(");
-                Sealed::render(&**statement, writer)?;
+                if *is_conditional && !whole_value {
+                    let outer = writer.replace_if_value_clause(Some(clause));
+                    let rendered = Sealed::render(&**statement, writer);
+                    writer.replace_if_value_clause(outer);
+                    rendered?;
+                } else {
+                    Sealed::render(&**statement, writer)?;
+                }
                 writer.push_str(")");
             }
             Node::Object(pairs) => Self::render_object(pairs, writer, clause)?,
@@ -723,6 +754,9 @@ impl Expr {
             }
             Node::Group(inner) => {
                 writer.push_str("(");
+                if whole_value {
+                    writer.mark_whole_value();
+                }
                 inner.render(writer, clause)?;
                 writer.push_str(")");
             }
@@ -765,6 +799,20 @@ impl Expr {
             _ => return self.is_operation(),
         };
         matches!(value, Value::Range(_)) || SqlWriter::inlined_text(value).starts_with('-')
+    }
+
+    /// Writes the expression as the whole value of a per-row clause, such
+    /// as a `SET` value or a `WHERE` condition, where a `RETURN` inside an
+    /// `IF` that is the whole value gives the `IF`'s value: such an `IF`
+    /// is allowed, and an enclosing `IF` used as a value doesn't count.
+    pub(crate) fn render_whole_value(
+        &self, writer: &mut SqlWriter, clause: &'static str,
+    ) -> Result<(), QueryError> {
+        let outer = writer.replace_if_value_clause(None);
+        writer.mark_whole_value();
+        let rendered = self.render(writer, clause);
+        writer.replace_if_value_clause(outer);
+        rendered
     }
 
     fn render_object(
@@ -811,7 +859,7 @@ impl Expr {
     /// their own parentheses.
     pub(crate) fn renders_bare_in_relate(&self, writer: &SqlWriter) -> bool {
         match self.node {
-            Node::Param(_) | Node::Subquery(_) | Node::Group(_) => true,
+            Node::Param(_) | Node::Subquery { .. } | Node::Group(_) => true,
             Node::Value(_) => !writer.inlines_values(),
             _ => false,
         }
@@ -916,6 +964,7 @@ impl Sealed for Expr {
         reason = "only this crate implements or calls it; outside the crate the trait can't be named"
     )]
     fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
+        writer.mark_whole_value();
         self.render_grouped(writer, "statement", self.starts_with_parameter_equals())
     }
 }
@@ -1007,7 +1056,7 @@ impl fmt::Debug for Node {
                 .finish(),
             Self::Not(operand) => formatter.debug_tuple("Not").field(operand).finish(),
             Self::Raw(raw) => raw.fmt(formatter),
-            Self::Subquery(statement) => {
+            Self::Subquery { statement, .. } => {
                 formatter.debug_tuple("Subquery").field(statement).finish()
             }
             Self::Object(pairs) => formatter
