@@ -5,7 +5,7 @@ use surrealdb::engine::local::{Db, Mem};
 use surrealdb::types::{Datetime, RecordId, RecordIdKeyRange, Value};
 use surrealdb_extra::query::{Expr, Field, Group, Order, Query, Select, Selection};
 
-use crate::embedded_db::{TestError, fetch, fresh, run};
+use crate::embedded_db::{TestError, assert_variables, fetch, fresh, run};
 
 /// 25 adults tagged `vip` (`p01`..`p25`, spending 2..26), a minor tagged
 /// `vip`, an adult without the tag, and an empty table `user-archive`.
@@ -417,18 +417,6 @@ fn a_nested_select_runs_as_a_condition_and_as_a_target() {
         assert_eq!(rows(execute(&db, query).await?), vec![text("p01")]);
         Ok(())
     });
-}
-
-fn assert_variables(query: &Query, expected: &[Value]) {
-    assert_eq!(query.variables().len(), expected.len(), "{}", query.sql());
-    for (number, value) in expected.iter().enumerate() {
-        assert_eq!(
-            query.variables().get(&format!("qb_{number}")),
-            Some(value),
-            "qb_{number} in {}",
-            query.sql()
-        );
-    }
 }
 
 fn field_of(row: &Value, name: &str) -> Value {

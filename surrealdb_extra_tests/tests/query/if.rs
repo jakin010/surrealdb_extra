@@ -6,7 +6,7 @@ use surrealdb_extra::query::{
     Update,
 };
 
-use crate::embedded_db::{TestError, fetch, fresh, run, select_value};
+use crate::embedded_db::{TestError, assert_variables, fetch, fresh, run, select_value};
 
 /// `account:one` with `empty = false`, and persons `a` (vip) and `b`.
 async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
@@ -39,18 +39,6 @@ async fn run_with_balance<T: SurrealValue>(
 
 fn account() -> RecordId {
     RecordId::new("account", "one")
-}
-
-fn assert_variables(query: &Query, expected: &[Value]) {
-    assert_eq!(query.variables().len(), expected.len(), "{}", query.sql());
-    for (number, value) in expected.iter().enumerate() {
-        assert_eq!(
-            query.variables().get(&format!("qb_{number}")),
-            Some(value),
-            "qb_{number} in {}",
-            query.sql()
-        );
-    }
 }
 
 fn throw_or_mark_empty_or_ok() -> IfElse {

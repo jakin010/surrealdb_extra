@@ -2,10 +2,10 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb::types::{RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
-    Create, Delete, Expr, Order, Query, QueryError, Return, Select, Selection, Update,
+    Create, Delete, Expr, Order, QueryError, Return, Select, Selection, Update,
 };
 
-use crate::embedded_db::{TestResult, fetch, fresh, run};
+use crate::embedded_db::{TestResult, assert_variables, fetch, fresh, ids_of, run};
 
 /// Persons `a`, `b`, `c` (ages 10, 20, 30; `test` 1, 2, 3) and `test`
 /// records holding 1 and 3.
@@ -28,29 +28,8 @@ fn person(id: i64) -> RecordId {
     RecordId::new("person", id)
 }
 
-fn assert_variables(query: &Query, expected: &[Value]) {
-    assert_eq!(query.variables().len(), expected.len(), "{}", query.sql());
-    for (number, value) in expected.iter().enumerate() {
-        assert_eq!(
-            query.variables().get(&format!("qb_{number}")),
-            Some(value),
-            "qb_{number} in {}",
-            query.sql()
-        );
-    }
-}
-
 fn int(value: i64) -> Value {
     value.into_value()
-}
-
-fn ids_of(rows: Vec<Value>) -> Vec<Value> {
-    rows.into_iter()
-        .map(|row| match row {
-            Value::Object(object) => object.get("id").cloned().unwrap_or(Value::None),
-            other => other,
-        })
-        .collect()
 }
 
 #[test]

@@ -5,7 +5,7 @@ use surrealdb::engine::local::{Db, Mem};
 use surrealdb::types::{RecordId, RecordIdKeyRange, SurrealValue, Value};
 use surrealdb_extra::query::{Delete, Expr, Query, Return, Select, Selection, Target};
 
-use crate::embedded_db::{fetch, fresh, run, select_value};
+use crate::embedded_db::{fetch, fresh, ids_of, run, select_value};
 
 async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
     let db = Surreal::new::<Mem>(()).await?;
@@ -372,15 +372,6 @@ fn a_delete_where_with_a_subquery_two_deep_removes_only_the_comments_of_banned_a
         assert_eq!(people, vec![person(1), person(2), person(3)]);
         Ok(())
     });
-}
-
-fn ids_of(rows: Vec<Value>) -> Vec<Value> {
-    rows.into_iter()
-        .map(|row| match row {
-            Value::Object(object) => object.get("id").cloned().unwrap_or(Value::None),
-            other => other,
-        })
-        .collect()
 }
 
 #[test]

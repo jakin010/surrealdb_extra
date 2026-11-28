@@ -51,3 +51,26 @@ pub(crate) async fn select_value<T: SurrealValue>(
     let value: Value = db.query(sql).await?.check()?.take(0)?;
     Ok(T::from_value(value)?)
 }
+
+/// Checks that the query binds exactly `$qb_0..` with these values, in order.
+pub(crate) fn assert_variables(query: &Query, expected: &[Value]) {
+    assert_eq!(query.variables().len(), expected.len(), "{}", query.sql());
+    for (number, value) in expected.iter().enumerate() {
+        assert_eq!(
+            query.variables().get(&format!("qb_{number}")),
+            Some(value),
+            "qb_{number} in {}",
+            query.sql()
+        );
+    }
+}
+
+/// The `id` of each returned record; a value that isn't a record stays as it is.
+pub(crate) fn ids_of(rows: Vec<Value>) -> Vec<Value> {
+    rows.into_iter()
+        .map(|row| match row {
+            Value::Object(object) => object.get("id").cloned().unwrap_or(Value::None),
+            other => other,
+        })
+        .collect()
+}
