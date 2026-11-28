@@ -268,7 +268,7 @@ The table must exist when `LIVE` runs. A parameter must hold a table, as `type::
 
 ### More expressions
 
-`Expr::object` and `Expr::call` build objects and function calls, `nullish_or` writes `??`, and `GraphStep` gives a graph step a condition, a limit or an alias.
+`Expr::object` and `Expr::call` build objects and function calls, `nullish_or` writes `??`, `Expr::group` puts a value in parentheses, `method` and `call_method` write method calls (a keyword name such as `uppercase` renders in backticks), and `GraphStep` gives a graph step a condition, a limit or an alias.
 
 ```rust
 use std::time::Duration;
@@ -285,6 +285,13 @@ assert_eq!(query.sql(), "{ code_hash: crypto::sha256($code), expires_at: time::n
 
 let query = Expr::field("recovery_key_secret").nullish_or(1).build().unwrap();
 assert_eq!(query.sql(), "recovery_key_secret ?? $qb_0");
+
+// A group applies the index to the whole path; bare, it applies to each element.
+let query = Expr::group(Expr::field("items").part("tags")).index(0).build().unwrap();
+assert_eq!(query.sql(), "(items.tags)[0]");
+
+let query = Expr::param("list").method("slice", [1, 3]).call_method("len").build().unwrap();
+assert_eq!(query.sql(), "$list.slice($qb_0, $qb_1).len()");
 
 let path = Field::graph()
     .outgoing(GraphStep::from("manages").condition(Expr::field("role").eq("owner")))

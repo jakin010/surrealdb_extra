@@ -1629,3 +1629,314 @@ fn an_empty_graph_step_list_or_table_name_fails_the_build() {
         "{error:?}"
     );
 }
+
+/// Builds the expression as a statement of its own, runs it on a fresh
+/// database after `setup`, and returns its value.
+async fn run_alone(setup: &str, expr: Expr, text: &str) -> Result<Value, TestError> {
+    let db = fresh().await?;
+    if !setup.is_empty() {
+        db.query(setup).await?.check()?;
+    }
+    let query = expr.build()?;
+    assert_eq!(query.sql(), text);
+    Ok(execute(&db, query).await?)
+}
+
+fn nested_lists() -> Expr {
+    Expr::array([
+        Expr::object([("b", Expr::array([1, 2]))]),
+        Expr::object([("b", Expr::array([3, 4]))]),
+    ])
+}
+
+#[test]
+fn a_group_indexes_the_whole_path_where_the_bare_path_indexes_each_element() {
+    run(async {
+        let bare = nested_lists().part("b").index(0);
+        let value = run_alone(
+            "",
+            bare,
+            "[{ b: [$qb_0, $qb_1] }, { b: [$qb_2, $qb_3] }].b[0]",
+        )
+        .await?;
+        assert_eq!(value, vec![1_i64, 3].into_value());
+        let grouped = Expr::group(nested_lists().part("b")).index(0);
+        let value = run_alone(
+            "",
+            grouped,
+            "([{ b: [$qb_0, $qb_1] }, { b: [$qb_2, $qb_3] }].b)[0]",
+        )
+        .await?;
+        assert_eq!(value, vec![1_i64, 2].into_value());
+        Ok(())
+    });
+}
+
+#[test]
+fn a_method_after_a_path_over_an_array_applies_to_each_element_unless_grouped() {
+    run(async {
+        let setup = "";
+        let bare = Expr::param("a").part("b").call_method("len");
+        let grouped = Expr::group(Expr::param("a").part("b")).call_method("len");
+        let db = fresh().await?;
+        let query = Batch::new()
+            .statement(surrealdb_extra::query::Let::new("a", nested_lists()))
+            .statement(Expr::array([bare, grouped]))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "LET $a = [{ b: [$qb_0, $qb_1] }, { b: [$qb_2, $qb_3] }]; [$a.b.len(), ($a.b).len()];"
+        );
+        let _ = setup;
+        let (sql, variables) = query.into_parts();
+        let value: Value = db.query(sql).bind(variables).await?.check()?.take(1)?;
+        assert_eq!(
+            value,
+            vec![vec![2_i64, 2].into_value(), 2_i64.into_value()].into_value()
+        );
+        Ok(())
+    });
+}
+
+const GRAPH: &str = "CREATE person:a SET n = 1; CREATE person:b SET n = 2; \
+    CREATE person:c SET n = 3; CREATE person:d SET n = 4; \
+    RELATE person:a->likes:1->person:b; RELATE person:a->likes:2->person:c; \
+    RELATE person:b->likes:3->person:d; RELATE person:c->likes:4->person:a;";
+
+fn from_a() -> Expr {
+    Expr::inline(RecordId::new("person", "a"))
+        .outgoing("likes")
+        .outgoing("person")
+}
+
+#[test]
+fn grouping_a_graph_path_changes_the_result_only_where_the_docs_say() {
+    run(async {
+        // An index right after the graph path: the same either way.
+        let bare = run_alone(GRAPH, from_a().index(0), "person:a->likes->person[0]").await?;
+        let grouped = run_alone(
+            GRAPH,
+            Expr::group(from_a()).index(0),
+            "(person:a->likes->person)[0]",
+        )
+        .await?;
+        assert_eq!(bare, grouped);
+        assert_eq!(bare, RecordId::new("person", "b").into_value());
+
+        // A field, then an index: per element unless grouped.
+        let bare = run_alone(
+            GRAPH,
+            from_a().part("n").index(0),
+            "person:a->likes->person.n[0]",
+        )
+        .await?;
+        let grouped = run_alone(
+            GRAPH,
+            Expr::group(from_a().part("n")).index(0),
+            "(person:a->likes->person.n)[0]",
+        )
+        .await?;
+        assert_eq!(bare, vec![Value::None, Value::None].into_value());
+        assert_eq!(grouped, int(2));
+
+        // Another graph step after the grouped path: one array per element.
+        let bare = run_alone(
+            GRAPH,
+            from_a().outgoing("likes").outgoing("person"),
+            "person:a->likes->person->likes->person",
+        )
+        .await?;
+        let grouped = run_alone(
+            GRAPH,
+            Expr::group(from_a()).outgoing("likes").outgoing("person"),
+            "(person:a->likes->person)->likes->person",
+        )
+        .await?;
+        let Value::Array(bare) = bare else {
+            return Err(format!("{bare:?}").into());
+        };
+        let Value::Array(grouped) = grouped else {
+            return Err(format!("{grouped:?}").into());
+        };
+        assert!(
+            bare.iter().all(|item| matches!(item, Value::RecordId(_))),
+            "{bare:?}"
+        );
+        assert!(
+            grouped.iter().all(|item| matches!(item, Value::Array(_))),
+            "{grouped:?}"
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn a_group_as_a_relate_end_renders_bare_and_runs() {
+    run(async {
+        let db = fresh().await?;
+        db.query("CREATE person:a, person:b").await?.check()?;
+        let query = surrealdb_extra::query::Relate::new(
+            Expr::group(Expr::inline(RecordId::new("person", "a"))),
+            "likes",
+            Expr::group(Expr::param("to")),
+        )
+        .build()?;
+        assert_eq!(query.sql(), "RELATE (person:a)->likes->($to)");
+        let (sql, variables) = query.into_parts();
+        db.query(sql)
+            .bind(variables)
+            .bind(("to", RecordId::new("person", "b")))
+            .await?
+            .check()?;
+        let ends: Vec<Value> = select_value(&db, "SELECT VALUE [in, out] FROM likes").await?;
+        assert_eq!(
+            ends,
+            vec![vec![RecordId::new("person", "a"), RecordId::new("person", "b")].into_value()]
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn method_calls_render_and_run() {
+    run(async {
+        let cases = [
+            (
+                Expr::value("abc").call_method("uppercase"),
+                "$qb_0.`uppercase`()",
+                text("ABC"),
+            ),
+            (
+                Expr::value(vec![1_i64, 2, 3, 4])
+                    .method("slice", [1, 2])
+                    .call_method("len"),
+                "$qb_0.slice($qb_1, $qb_2).len()",
+                int(1),
+            ),
+            (
+                Expr::value("a,b").method("split", [","]).call_method("len"),
+                "$qb_0.`split`($qb_1).len()",
+                int(2),
+            ),
+            (
+                Expr::object([("a", Expr::object([("b", 2)]))])
+                    .call_method("values")
+                    .index(0)
+                    .part("b"),
+                "{ a: { b: $qb_0 } }.`values`()[0].b",
+                int(2),
+            ),
+            (
+                (Expr::value(1) + 2).call_method("to_string"),
+                "($qb_0 + $qb_1).to_string()",
+                text("3"),
+            ),
+            (
+                (!Expr::value(true)).call_method("to_string"),
+                "(!$qb_0).to_string()",
+                text("false"),
+            ),
+            (Expr::inline(-5).call_method("abs"), "(-5).abs()", int(5)),
+            (
+                Expr::inline(f64::NEG_INFINITY).call_method("to_string"),
+                "(-Infinity).to_string()",
+                text("-Infinity"),
+            ),
+            (
+                Expr::group(Expr::value(vec![3_i64, 1, 2]))
+                    .call_method("sort")
+                    .call_method("first"),
+                "($qb_0).sort().first()",
+                int(1),
+            ),
+            (
+                Expr::inline(RecordId::new("person", 1)).call_method("id"),
+                "person:1.id()",
+                int(1),
+            ),
+            (
+                Expr::subquery(Select::value(Expr::value(1)).from_only(Expr::inline(1)))
+                    .call_method("to_string"),
+                "(SELECT VALUE $qb_0 FROM ONLY 1).to_string()",
+                text("1"),
+            ),
+        ];
+        for (expr, sql, expected) in cases {
+            assert_eq!(run_alone("", expr, sql).await?, expected, "{sql}");
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn a_range_receiver_is_grouped() {
+    run(async {
+        let range = surrealdb::types::Range::from(1_i64..3);
+        let query = Expr::inline(range).call_method("len").build()?;
+        assert_eq!(query.sql(), "(1..3).len()");
+        let db = fresh().await?;
+        let error = execute(&db, query).await.unwrap_err().to_string();
+        assert!(
+            error.contains("no such method found for the range type"),
+            "{error}"
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn keyword_nan_and_odd_method_names_render_in_backticks_and_parse() {
+    run(async {
+        let db = fresh().await?;
+        for (name, sql) in [
+            ("select", "$qb_0.`select`()"),
+            ("NaN", "$qb_0.`NaN`()"),
+            ("Infinity", "$qb_0.`Infinity`()"),
+            ("odd-name", "$qb_0.`odd-name`()"),
+        ] {
+            let query = Expr::value(vec![1_i64]).call_method(name).build()?;
+            assert_eq!(query.sql(), sql);
+            let error = execute(&db, query).await.unwrap_err().to_string();
+            assert!(error.contains("no such method found"), "{name}: {error}");
+        }
+        assert_eq!(
+            run_alone(
+                "",
+                Expr::value(vec![1_i64, 2]).call_method("len"),
+                "$qb_0.len()"
+            )
+            .await?,
+            int(2)
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn an_inlined_negative_value_as_a_receiver_is_grouped_under_inline_trusted_values() {
+    run(async {
+        let query = Expr::value(-5)
+            .call_method("abs")
+            .build_with(surrealdb_extra::query::BuildOptions::new().inline_trusted_values())?;
+        assert_eq!(query.sql(), "(-5).abs()");
+        let db = fresh().await?;
+        assert_eq!(execute(&db, query).await?, int(5));
+        Ok(())
+    });
+}
+
+#[test]
+fn an_empty_method_name_fails_naming_the_clause() {
+    let error = Select::value(Expr::field("a").call_method(""))
+        .from("p")
+        .build()
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            QueryError::EmptyName { kind: "method name", input, clause: "value", .. } if input.is_empty()
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.to_string(), "empty method name in `value`");
+}

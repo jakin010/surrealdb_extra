@@ -166,6 +166,20 @@ impl SqlWriter {
         }
     }
 
+    /// The text [`push_inlined`](Self::push_inlined) writes for `value`.
+    pub(crate) fn inlined_text(value: &Value) -> String {
+        let mut writer = Self {
+            sql: String::new(),
+            variables: Variables::new(),
+            next_generated: 0,
+            let_names: BTreeSet::new(),
+            generated_prefix: String::new(),
+            inline_values: true,
+        };
+        writer.push_inlined(value);
+        writer.sql
+    }
+
     fn push_inlined_array(&mut self, array: &Array) {
         self.sql.push('[');
         for (position, element) in array.iter().enumerate() {

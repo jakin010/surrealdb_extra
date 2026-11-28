@@ -39,8 +39,8 @@ use crate::types::{Duration, RecordId, Table, ToSql};
 /// ```
 ///
 /// The ends, `from` and `to`, are any [`IntoExpr`]. A bound value (a
-/// record id, an array of them, which relates each element), a parameter
-/// or a nested statement renders bare; anything else renders in
+/// record id, an array of them, which relates each element), a parameter,
+/// a nested statement or an [`Expr::group`] renders bare; anything else renders in
 /// parentheses, since SurrealDB's parser takes only a parameter, a
 /// statement or `( expr )` there: a path such as `$user.id`, a field, an
 /// operator, a [`Raw`](crate::query::Raw) fragment, and every value
@@ -124,8 +124,9 @@ pub struct Relate<D: DataState = NoData> {
 /// A table name (`&str`, `String` or [`Table`]) is escaped like one; an
 /// empty name makes `build` fail with [`QueryError::EmptyName`]. A
 /// [`RecordId`] is bound, and creates the edge with that id. An [`Expr`]
-/// renders bare when it is a parameter and in parentheses otherwise, such
-/// as `(type::table($qb_0))`.
+/// renders bare when it is a parameter, a nested statement or an
+/// [`Expr::group`], and in parentheses otherwise, such as
+/// `(type::table($qb_0))`.
 ///
 /// A parameter or expression must give a table or a record id: one that
 /// gives a string, such as a parameter set to `'likes'`, fails at run
