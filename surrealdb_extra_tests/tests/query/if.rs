@@ -1,9 +1,11 @@
+use std::time::Duration;
+
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
-use surrealdb::types::{RecordId, SurrealValue, Value};
+use surrealdb::types::{RecordId, SurrealValue, Value, object};
 use surrealdb_extra::query::{
-    Batch, Block, Create, Delete, Expr, If, IfCondition, IfElse, Let, Query, QueryError, Select,
-    Selection, Throw, Update,
+    Batch, Block, Break, Continue, Create, Delete, Expr, For, If, IfCondition, IfElse, Insert, Let,
+    Query, QueryError, Relate, Return, Select, Selection, Sleep, Throw, Update, Upsert,
 };
 
 use crate::embedded_db::{TestError, assert_variables, fetch, fresh, run, select_value};
@@ -528,6 +530,87 @@ fn values_and_statements_in_a_block_run_in_call_order_and_the_last_is_its_value(
         assert!(seen);
         let logs: Vec<RecordId> = select_value(&db, "SELECT VALUE id FROM log").await?;
         assert_eq!(logs, vec![RecordId::new("log", "one")]);
+        Ok(())
+    });
+}
+
+#[test]
+fn every_new_statement_runs_in_an_if_block_and_the_return_is_its_value() {
+    run(async {
+        let person = |key: &str| RecordId::new("person", key);
+        let block = Block::new()
+            .statement(Upsert::new(person("c")).set("n", 1_i64))
+            .statement(Insert::into("person").value(Expr::object([("id", person("d"))])))
+            .statement(Relate::new(person("c"), "knows", person("d")).set("year", 2020_i64))
+            .statement(For::new(
+                "n",
+                vec![1_i64, 2, 3, 4],
+                Block::new()
+                    .statement(If::when(Expr::param("n").eq(2_i64)).then(Continue))
+                    .statement(If::when(Expr::param("n").eq(4_i64)).then(Break))
+                    .statement(Create::new("log").set("v", Expr::param("n"))),
+            ))
+            .statement(Sleep::new(Duration::from_millis(1)))
+            .statement(Return::new("done"));
+        let query = If::when(true).then(block).build()?;
+        assert_eq!(
+            query.sql(),
+            "IF $qb_0 { UPSERT $qb_1 SET n = $qb_2; INSERT INTO person { id: $qb_3 }; \
+             RELATE $qb_4->knows->$qb_5 SET year = $qb_6; \
+             FOR $n IN $qb_7 { IF $n = $qb_8 { CONTINUE }; IF $n = $qb_9 { BREAK }; \
+             CREATE log SET v = $n }; SLEEP 1ms; RETURN $qb_10 }"
+        );
+        assert_variables(
+            &query,
+            &[
+                true.into_value(),
+                person("c").into_value(),
+                1_i64.into_value(),
+                person("d").into_value(),
+                person("c").into_value(),
+                person("d").into_value(),
+                2020_i64.into_value(),
+                vec![1_i64, 2, 3, 4].into_value(),
+                2_i64.into_value(),
+                4_i64.into_value(),
+                "done".into_value(),
+            ],
+        );
+
+        let db = seeded().await?;
+        let value: String = fetch(&db, query).await?;
+        assert_eq!(value, "done");
+        let n: i64 = select_value(&db, "SELECT VALUE n FROM ONLY person:c").await?;
+        assert_eq!(n, 1);
+        let edges: Vec<Value> =
+            select_value(&db, "SELECT VALUE [in, out, year] FROM knows").await?;
+        assert_eq!(
+            edges,
+            vec![
+                vec![
+                    person("c").into_value(),
+                    person("d").into_value(),
+                    2020_i64.into_value()
+                ]
+                .into_value()
+            ]
+        );
+        let logged: Vec<i64> = select_value(&db, "SELECT VALUE v FROM log ORDER BY v").await?;
+        assert_eq!(logged, vec![1, 3]);
+        Ok(())
+    });
+}
+
+#[test]
+fn an_object_value_in_a_block_renders_bare_and_the_if_returns_it() {
+    run(async {
+        let query = If::when(true)
+            .then(Block::new().value(Expr::object([("a", 1_i64)])))
+            .build()?;
+        assert_eq!(query.sql(), "IF $qb_0 { { a: $qb_1 } }");
+        assert_variables(&query, &[true.into_value(), 1_i64.into_value()]);
+        let value: Value = fetch(&fresh().await?, query).await?;
+        assert_eq!(value, Value::Object(object! { a: 1_i64 }));
         Ok(())
     });
 }

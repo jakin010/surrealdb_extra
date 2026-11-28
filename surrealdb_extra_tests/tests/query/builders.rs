@@ -1,10 +1,13 @@
 use std::fmt::Debug;
 
 use chrono::{DateTime, Utc};
-use surrealdb::types::{Datetime, Duration, RecordId, SurrealValue};
+use surrealdb::types::{Datetime, Duration, RecordId, SurrealValue, Uuid};
 use surrealdb_extra::query::{
-    Batch, Block, Create, Delete, Expr, If, IfCondition, IfElse, Let, OpenTransaction, Query,
-    QueryError, Raw, Select, SelectFields, Throw, Transaction, Update,
+    Assign, Batch, Block, Break, BuildOptions, Content, Continue, Create, Delete, Document, Edge,
+    Expr, For, GraphStep, If, IfCondition, IfElse, Insert, InsertFields, InsertInto, InsertRows,
+    InsertValue, Kill, Let, Live, LiveFields, NoData, OpenTransaction, Query, QueryError, Raw,
+    Relate, Return, Select, SelectFields, Sleep, TableRef, Throw, Transaction, Unset, Update,
+    Upsert,
 };
 
 const SECRET: &str = "hunter2";
@@ -230,4 +233,120 @@ fn timeout_takes_a_std_duration_and_version_a_chrono_datetime() -> Result<(), Qu
         assert!(sql.ends_with("TIMEOUT 1s500ms"), "{sql}");
     }
     Ok(())
+}
+
+#[test]
+fn every_new_type_is_send_sync_clone_and_debug() {
+    fn assert_traits<T: Clone + Send + Sync + Debug>() {}
+    assert_traits::<Upsert<NoData>>();
+    assert_traits::<Upsert<Assign>>();
+    assert_traits::<Upsert<Unset>>();
+    assert_traits::<Upsert<Document>>();
+    assert_traits::<Insert<InsertValue>>();
+    assert_traits::<Insert<InsertRows>>();
+    assert_traits::<InsertInto>();
+    assert_traits::<InsertFields>();
+    assert_traits::<Relate<NoData>>();
+    assert_traits::<Relate<Assign>>();
+    assert_traits::<Relate<Content>>();
+    assert_traits::<Edge>();
+    assert_traits::<Return>();
+    assert_traits::<For>();
+    assert_traits::<Break>();
+    assert_traits::<Continue>();
+    assert_traits::<Sleep>();
+    assert_traits::<Live>();
+    assert_traits::<LiveFields>();
+    assert_traits::<Kill>();
+    assert_traits::<TableRef>();
+    assert_traits::<GraphStep>();
+    assert_traits::<BuildOptions>();
+}
+
+#[test]
+fn debug_of_every_new_type_holding_a_value_shows_no_bound_value() {
+    let id = Uuid::new_v4();
+    let edge = Edge::from(RecordId::new("likes", SECRET));
+    let step = GraphStep::from("likes").condition(secret_condition());
+    let printed: [(&str, String); 16] = [
+        (
+            "Upsert<NoData>",
+            format!("{:?}", Upsert::new(account()).condition(secret_condition())),
+        ),
+        (
+            "Upsert<Assign>",
+            format!("{:?}", Upsert::new(account()).set("password", SECRET)),
+        ),
+        (
+            "Upsert<Unset>",
+            format!(
+                "{:?}",
+                Upsert::new(account())
+                    .unset(["a"])
+                    .condition(secret_condition())
+            ),
+        ),
+        (
+            "Upsert<Document>",
+            format!("{:?}", Upsert::new(account()).content(SECRET.to_string())),
+        ),
+        (
+            "Insert<InsertValue>",
+            format!("{:?}", Insert::into("account").value(SECRET)),
+        ),
+        (
+            "Insert<InsertRows>",
+            format!(
+                "{:?}",
+                Insert::into("account")
+                    .fields(["password"])
+                    .values([SECRET])
+            ),
+        ),
+        (
+            "Relate<NoData>",
+            format!("{:?}", Relate::new(account(), "likes", Expr::value(SECRET))),
+        ),
+        (
+            "Relate<Assign>",
+            format!(
+                "{:?}",
+                Relate::new(account(), "likes", account()).set("password", SECRET)
+            ),
+        ),
+        (
+            "Relate<Content>",
+            format!(
+                "{:?}",
+                Relate::new(account(), "likes", account()).content(SECRET.to_string())
+            ),
+        ),
+        ("Edge", format!("{edge:?}")),
+        ("Return", format!("{:?}", Return::new(SECRET))),
+        (
+            "For",
+            format!("{:?}", For::new("n", vec![SECRET], Block::new())),
+        ),
+        (
+            "Live",
+            format!(
+                "{:?}",
+                Live::all().from("account").condition(secret_condition())
+            ),
+        ),
+        (
+            "LiveFields",
+            format!("{:?}", Live::value(secret_condition())),
+        ),
+        ("Kill", format!("{:?}", Kill::new(id))),
+        ("GraphStep", format!("{step:?}")),
+    ];
+    for (name, debug) in &printed {
+        assert_redacted(name, debug);
+    }
+    assert!(
+        !printed[14].1.contains(&id.to_string()),
+        "{}",
+        printed[14].1
+    );
 }

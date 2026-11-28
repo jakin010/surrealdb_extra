@@ -1,14 +1,16 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
-use surrealdb::types::{RecordId, SurrealValue, Value};
+use surrealdb::types::{RecordId, SurrealValue, Uuid, Value};
 use surrealdb_extra::query::{
-    Block, Create, Delete, Expr, If, Let, OpenTransaction, Order, Query, Raw, Select, Throw,
-    Transaction, Update,
+    Block, Break, Continue, Create, Delete, Expr, For, If, Insert, Kill, Let, Live,
+    OpenTransaction, Order, Query, Raw, Relate, Return, Select, Sleep, Throw, Transaction, Update,
+    Upsert,
 };
 
-use crate::embedded_db::{TestError, fresh, run, select_value};
+use crate::embedded_db::{TestError, assert_variables, fresh, ids_of, run, select_value};
 
 /// `account:tobie` with a balance of 500, and no person.
 async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
@@ -470,6 +472,157 @@ fn a_delete_in_the_taken_if_branch_of_a_transaction_removes_only_the_matching_ro
         assert_eq!(names, vec!["Ann".to_owned()]);
         let left: Vec<String> = select_value(&db, "SELECT VALUE name FROM person").await?;
         assert_eq!(left, vec!["Ann".to_owned()]);
+        Ok(())
+    });
+}
+
+fn person(key: &str) -> RecordId {
+    RecordId::new("person", key)
+}
+
+fn every_new_statement() -> OpenTransaction {
+    Transaction::begin()
+        .statement(Upsert::new(person("a")).set("n", 1_i64))
+        .statement(Insert::into("person").value(Expr::object([("id", person("b"))])))
+        .statement(Relate::new(person("a"), "knows", person("b")).set("year", 2020_i64))
+        .statement(For::new(
+            "n",
+            vec![1_i64, 2, 3, 4],
+            Block::new()
+                .statement(If::when(Expr::param("n").eq(2_i64)).then(Continue))
+                .statement(If::when(Expr::param("n").eq(4_i64)).then(Break))
+                .statement(Create::new("c").set("v", Expr::param("n"))),
+        ))
+        .statement(Sleep::new(Duration::from_millis(1)))
+        .statement(Return::new("done"))
+}
+
+#[test]
+fn every_new_statement_runs_in_a_transaction_and_statement_n_is_result_n_plus_one() {
+    run(async {
+        let query = every_new_statement().commit().build()?;
+        assert_eq!(
+            query.sql(),
+            "BEGIN TRANSACTION; UPSERT $qb_0 SET n = $qb_1; INSERT INTO person { id: $qb_2 }; \
+             RELATE $qb_3->knows->$qb_4 SET year = $qb_5; \
+             FOR $n IN $qb_6 { IF $n = $qb_7 { CONTINUE }; IF $n = $qb_8 { BREAK }; \
+             CREATE c SET v = $n }; SLEEP 1ms; RETURN $qb_9; COMMIT TRANSACTION;"
+        );
+        assert_variables(
+            &query,
+            &[
+                person("a").into_value(),
+                1_i64.into_value(),
+                person("b").into_value(),
+                person("a").into_value(),
+                person("b").into_value(),
+                2020_i64.into_value(),
+                vec![1_i64, 2, 3, 4].into_value(),
+                2_i64.into_value(),
+                4_i64.into_value(),
+                "done".into_value(),
+            ],
+        );
+
+        let db = fresh().await?;
+        let (sql, variables) = query.into_parts();
+        let mut response = db.query(sql).bind(variables).await?.check()?;
+        assert_eq!(
+            response.num_statements(),
+            8,
+            "BEGIN and COMMIT are results too"
+        );
+        let upserted: Vec<Value> = response.take(1)?;
+        assert_eq!(ids_of(upserted), vec![person("a").into_value()]);
+        let inserted: Vec<Value> = response.take(2)?;
+        assert_eq!(ids_of(inserted), vec![person("b").into_value()]);
+        let related: Vec<RecordId> = response.take((3, "in"))?;
+        assert_eq!(related, vec![person("a")]);
+        assert_eq!(response.take::<Value>(4)?, Value::None);
+        assert_eq!(response.take::<Value>(5)?, Value::None);
+        assert_eq!(response.take::<Value>(6)?, "done".into_value());
+
+        let counted: Vec<i64> = select_value(&db, "SELECT VALUE v FROM c ORDER BY v").await?;
+        assert_eq!(counted, vec![1, 3]);
+        let year: Vec<i64> = select_value(&db, "SELECT VALUE year FROM knows").await?;
+        assert_eq!(year, vec![2020]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_return_in_a_for_body_stops_the_loop_and_a_return_in_a_transaction_is_one_more_result() {
+    run(async {
+        let query = Transaction::begin()
+            .statement(For::new(
+                "n",
+                vec![1_i64, 2, 3],
+                Block::new()
+                    .statement(
+                        If::when(Expr::param("n").eq(2_i64)).then(Return::new(Expr::param("n"))),
+                    )
+                    .statement(Create::new("c").set("v", Expr::param("n"))),
+            ))
+            .statement(Return::new("returned"))
+            .statement(Expr::value("after"))
+            .commit()
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "BEGIN TRANSACTION; FOR $n IN $qb_0 { IF $n = $qb_1 { RETURN $n }; \
+             CREATE c SET v = $n }; RETURN $qb_2; $qb_3; COMMIT TRANSACTION;"
+        );
+        let db = fresh().await?;
+        let (sql, variables) = query.into_parts();
+        let mut response = db.query(sql).bind(variables).await?.check()?;
+        assert_eq!(response.num_statements(), 5);
+        assert_eq!(response.take::<Value>(1)?, 2_i64.into_value());
+        assert_eq!(response.take::<Value>(2)?, "returned".into_value());
+        assert_eq!(response.take::<Value>(3)?, "after".into_value());
+        let counted: Vec<i64> = select_value(&db, "SELECT VALUE v FROM c").await?;
+        assert_eq!(counted, vec![1]);
+        Ok(())
+    });
+}
+
+#[test]
+fn live_and_kill_run_in_a_transaction_beside_other_statements() {
+    run(async {
+        let live = Transaction::begin()
+            .statement(Create::new(person("a")))
+            .statement(
+                Live::all()
+                    .from("person")
+                    .condition(Expr::field("n").gt(1_i64)),
+            )
+            .statement(Expr::value(1_i64))
+            .commit()
+            .build()?;
+        assert_eq!(
+            live.sql(),
+            "BEGIN TRANSACTION; CREATE $qb_0; LIVE SELECT * FROM person WHERE n > $qb_1; \
+             $qb_2; COMMIT TRANSACTION;"
+        );
+        let db = fresh().await?;
+        let (sql, variables) = live.into_parts();
+        let mut response = db.query(sql).bind(variables).await?.check()?;
+        assert_eq!(response.num_statements(), 5);
+        let id = Uuid::from_value(response.take::<Value>(2)?)?;
+        assert_eq!(response.take::<Value>(3)?, 1_i64.into_value());
+
+        let kill = Transaction::begin()
+            .statement(Kill::new(id))
+            .statement(Expr::value(2_i64))
+            .commit()
+            .build()?;
+        assert_eq!(
+            kill.sql(),
+            "BEGIN TRANSACTION; KILL $qb_0; $qb_1; COMMIT TRANSACTION;"
+        );
+        let (sql, variables) = kill.into_parts();
+        let mut response = db.query(sql).bind(variables).await?.check()?;
+        assert_eq!(response.take::<Value>(1)?, Value::None);
+        assert_eq!(response.take::<Value>(2)?, 2_i64.into_value());
         Ok(())
     });
 }

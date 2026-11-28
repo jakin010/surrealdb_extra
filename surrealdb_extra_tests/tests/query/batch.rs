@@ -1,11 +1,14 @@
+use std::time::Duration;
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
-use surrealdb::types::{RecordId, SurrealValue, Value};
+
+use surrealdb::types::{RecordId, SurrealValue, Uuid, Value};
 use surrealdb_extra::query::{
-    Batch, Block, Create, Expr, If, Let, Query, QueryError, Raw, Transaction, Update,
+    Batch, Block, Break, Continue, Create, Expr, For, If, Insert, Kill, Let, Live, Query,
+    QueryError, Raw, Relate, Return, Select, Sleep, Transaction, Update, Upsert,
 };
 
-use crate::embedded_db::{TestError, fresh, run};
+use crate::embedded_db::{TestError, assert_variables, fresh, ids_of, run, select_value};
 
 /// Sends the query with its variables and gives back every statement's
 /// result, in order.
@@ -270,6 +273,237 @@ fn a_transaction_with_a_parameter_comparison_in_an_if_block_runs() {
             .commit();
         let values = results(&db, transaction.build()?).await?;
         assert_eq!(values.get(2), Some(&Value::Bool(true)));
+        Ok(())
+    });
+}
+
+fn person(key: &str) -> RecordId {
+    RecordId::new("person", key)
+}
+
+/// A loop over 1 to 4 that skips 2, stops at 4 and creates a `c` record for
+/// the others.
+fn skip_two_stop_at_four() -> For {
+    For::new(
+        "n",
+        vec![1_i64, 2, 3, 4],
+        Block::new()
+            .statement(If::when(Expr::param("n").eq(2_i64)).then(Continue))
+            .statement(If::when(Expr::param("n").eq(4_i64)).then(Break))
+            .statement(Create::new("c").set("v", Expr::param("n"))),
+    )
+}
+
+fn every_new_statement() -> Batch {
+    Batch::new()
+        .statement(Upsert::new(person("a")).set("n", 1_i64))
+        .statement(Insert::into("person").value(Expr::object([("id", person("b"))])))
+        .statement(Relate::new(person("a"), "knows", person("b")).set("year", 2020_i64))
+        .statement(skip_two_stop_at_four())
+        .statement(Sleep::new(Duration::from_millis(1)))
+        .statement(Return::new("done"))
+}
+
+#[test]
+fn every_new_statement_runs_in_a_batch_with_one_numbering_and_one_result_each() {
+    run(async {
+        let query = every_new_statement().build()?;
+        assert_eq!(
+            query.sql(),
+            "UPSERT $qb_0 SET n = $qb_1; INSERT INTO person { id: $qb_2 }; \
+             RELATE $qb_3->knows->$qb_4 SET year = $qb_5; \
+             FOR $n IN $qb_6 { IF $n = $qb_7 { CONTINUE }; IF $n = $qb_8 { BREAK }; \
+             CREATE c SET v = $n }; SLEEP 1ms; RETURN $qb_9;"
+        );
+        assert_variables(
+            &query,
+            &[
+                person("a").into_value(),
+                1_i64.into_value(),
+                person("b").into_value(),
+                person("a").into_value(),
+                person("b").into_value(),
+                2020_i64.into_value(),
+                vec![1_i64, 2, 3, 4].into_value(),
+                2_i64.into_value(),
+                4_i64.into_value(),
+                "done".into_value(),
+            ],
+        );
+
+        let db = fresh().await?;
+        let values = results(&db, query).await?;
+        assert_eq!(values.len(), 6);
+        let upserted = Vec::<Value>::from_value(values[0].clone())?;
+        assert_eq!(ids_of(upserted), vec![person("a").into_value()]);
+        let inserted = Vec::<Value>::from_value(values[1].clone())?;
+        assert_eq!(ids_of(inserted), vec![person("b").into_value()]);
+        assert_eq!(values[3..], [Value::None, Value::None, "done".into_value()]);
+        let edges: Vec<Value> =
+            select_value(&db, "SELECT VALUE [in, out, year] FROM knows").await?;
+        assert_eq!(
+            edges,
+            vec![
+                vec![
+                    person("a").into_value(),
+                    person("b").into_value(),
+                    2020_i64.into_value()
+                ]
+                .into_value()
+            ]
+        );
+        let counted: Vec<i64> = select_value(&db, "SELECT VALUE v FROM c ORDER BY v").await?;
+        assert_eq!(counted, vec![1, 3]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_return_in_a_for_body_stops_the_loop_and_is_the_for_result_in_a_batch() {
+    run(async {
+        let query = Batch::new()
+            .statement(For::new(
+                "n",
+                vec![1_i64, 2, 3],
+                Block::new()
+                    .statement(
+                        If::when(Expr::param("n").eq(2_i64)).then(Return::new(Expr::param("n"))),
+                    )
+                    .statement(Create::new("c").set("v", Expr::param("n"))),
+            ))
+            .statement(Expr::value("after"))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "FOR $n IN $qb_0 { IF $n = $qb_1 { RETURN $n }; CREATE c SET v = $n }; $qb_2;"
+        );
+        let db = fresh().await?;
+        let values = results(&db, query).await?;
+        assert_eq!(values, vec![2_i64.into_value(), "after".into_value()]);
+        let counted: Vec<i64> = select_value(&db, "SELECT VALUE v FROM c").await?;
+        assert_eq!(counted, vec![1]);
+        Ok(())
+    });
+}
+
+#[test]
+fn nested_upsert_insert_and_relate_render_in_parentheses_numbered_in_text_order() {
+    run(async {
+        let query = Batch::new()
+            .statement(Let::new("a", Upsert::new(person("a")).set("n", 1_i64)))
+            .statement(
+                Select::all()
+                    .from(Upsert::new(person("c")).set("n", 2_i64))
+                    .condition(Expr::field("n").eq(2_i64)),
+            )
+            .statement(Let::new(
+                "b",
+                Insert::into("person").value(Expr::object([("id", person("b"))])),
+            ))
+            .statement(
+                Select::all()
+                    .from(Insert::into("person").value(Expr::object([
+                        ("id", Expr::value(person("d"))),
+                        ("n", Expr::value(4_i64)),
+                    ])))
+                    .condition(Expr::field("n").eq(4_i64)),
+            )
+            .statement(Let::new(
+                "r",
+                Relate::new(person("a"), "knows", person("b")),
+            ))
+            .statement(
+                Select::value(Expr::field("out"))
+                    .from(Relate::new(person("c"), "knows", person("d")).set("w", 6_i64)),
+            )
+            .statement(Expr::array([
+                Expr::param("a").part("id"),
+                Expr::param("b").part("id"),
+                Expr::param("r").part("out"),
+            ]))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "LET $a = (UPSERT $qb_0 SET n = $qb_1); \
+             SELECT * FROM (UPSERT $qb_2 SET n = $qb_3) WHERE n = $qb_4; \
+             LET $b = (INSERT INTO person { id: $qb_5 }); \
+             SELECT * FROM (INSERT INTO person { id: $qb_6, n: $qb_7 }) WHERE n = $qb_8; \
+             LET $r = (RELATE $qb_9->knows->$qb_10); \
+             SELECT VALUE `out` FROM (RELATE $qb_11->knows->$qb_12 SET w = $qb_13); \
+             [$a.id, $b.id, $r.`out`];"
+        );
+        assert_variables(
+            &query,
+            &[
+                person("a").into_value(),
+                1_i64.into_value(),
+                person("c").into_value(),
+                2_i64.into_value(),
+                2_i64.into_value(),
+                person("b").into_value(),
+                person("d").into_value(),
+                4_i64.into_value(),
+                4_i64.into_value(),
+                person("a").into_value(),
+                person("b").into_value(),
+                person("c").into_value(),
+                person("d").into_value(),
+                6_i64.into_value(),
+            ],
+        );
+
+        let db = fresh().await?;
+        let values = results(&db, query).await?;
+        assert_eq!(values.len(), 7);
+        assert_eq!(
+            ids_of(Vec::<Value>::from_value(values[1].clone())?),
+            vec![person("c").into_value()]
+        );
+        assert_eq!(
+            ids_of(Vec::<Value>::from_value(values[3].clone())?),
+            vec![person("d").into_value()]
+        );
+        assert_eq!(values[5], vec![person("d")].into_value());
+        let ids = vec![
+            vec![person("a")].into_value(),
+            vec![person("b")].into_value(),
+            vec![person("b")].into_value(),
+        ];
+        assert_eq!(values[6], ids.into_value());
+        Ok(())
+    });
+}
+
+#[test]
+fn live_and_kill_run_in_a_batch_beside_other_statements() {
+    run(async {
+        let live = Batch::new()
+            .statement(Create::new(person("a")))
+            .statement(
+                Live::all()
+                    .from("person")
+                    .condition(Expr::field("n").gt(1_i64)),
+            )
+            .statement(Expr::value(1_i64))
+            .build()?;
+        assert_eq!(
+            live.sql(),
+            "CREATE $qb_0; LIVE SELECT * FROM person WHERE n > $qb_1; $qb_2;"
+        );
+        let db = fresh().await?;
+        let values = results(&db, live).await?;
+        assert_eq!(values.len(), 3);
+        assert_eq!(values[2], 1_i64.into_value());
+        let id = Uuid::from_value(values[1].clone())?;
+
+        let kill = Batch::new()
+            .statement(Kill::new(id))
+            .statement(Expr::value(2_i64))
+            .build()?;
+        assert_eq!(kill.sql(), "KILL $qb_0; $qb_1;");
+        assert_variables(&kill, &[id.into_value(), 2_i64.into_value()]);
+        let values = results(&db, kill).await?;
+        assert_eq!(values, vec![Value::None, 2_i64.into_value()]);
         Ok(())
     });
 }
