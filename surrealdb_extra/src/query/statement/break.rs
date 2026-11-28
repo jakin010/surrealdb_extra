@@ -6,8 +6,9 @@ use crate::query::{BuildOptions, Query, QueryError, Statement};
 
 /// A `BREAK` statement.
 ///
-/// It stops the innermost `FOR` loop. SurrealDB fails at run time when it
-/// runs outside a loop; the type doesn't restrict where it goes.
+/// It stops the innermost `FOR` loop. SurrealDB fails at run time with
+/// "break or continue statement found outside of loop" when it runs outside
+/// a loop; the type doesn't restrict where it goes.
 #[derive(Clone, Copy, Default)]
 pub struct Break;
 

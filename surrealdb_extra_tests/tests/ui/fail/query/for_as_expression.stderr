@@ -1,0 +1,49 @@
+error[E0277]: the trait bound `For: IntoExpr` is not satisfied
+ --> tests/ui/fail/query/for_as_expression.rs:4:27
+  |
+4 |     let _ = Let::new("x", For::new("n", Expr::param("list"), Block::new()));
+  |             --------      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `SurrealValue` is not implemented for `For`
+  |             |
+  |             required by a bound introduced by this call
+  |
+  = help: the following other types implement trait `SurrealValue`:
+            &str
+            ()
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
+            (A, B, C, D, E, F, G)
+          and $N others
+  = note: required for `For` to implement `IntoExpr`
+note: required by a bound in `Let::new`
+ --> $WORKSPACE/surrealdb_extra/src/query/statement/let.rs
+  |
+  |     pub fn new(name: impl Into<String>, value: impl IntoExpr) -> Self {
+  |                                                     ^^^^^^^^ required by this bound in `Let::new`
+
+error[E0277]: the trait bound `surrealdb_extra::query::Break: IntoExpr` is not satisfied
+ --> tests/ui/fail/query/for_as_expression.rs:5:33
+  |
+5 |     let _ = Expr::param("x").eq(Break);
+  |                              -- ^^^^^ the trait `SurrealValue` is not implemented for `surrealdb_extra::query::Break`
+  |                              |
+  |                              required by a bound introduced by this call
+  |
+  = help: the following other types implement trait `SurrealValue`:
+            &str
+            ()
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
+            (A, B, C, D, E, F, G)
+          and $N others
+  = note: required for `surrealdb_extra::query::Break` to implement `IntoExpr`
+note: required by a bound in `Expr::eq`
+ --> $WORKSPACE/surrealdb_extra/src/query/expr/expr.rs
+  |
+  |     pub fn eq(self, other: impl IntoExpr) -> Self {
+  |                                 ^^^^^^^^ required by this bound in `Expr::eq`

@@ -7,8 +7,9 @@ use crate::query::{BuildOptions, Query, QueryError, Statement};
 /// A `CONTINUE` statement.
 ///
 /// It skips to the next element of the innermost `FOR` loop. SurrealDB
-/// fails at run time when it runs outside a loop; the type doesn't restrict
-/// where it goes.
+/// fails at run time with "break or continue statement found outside of
+/// loop" when it runs outside a loop; the type doesn't restrict where it
+/// goes.
 #[derive(Clone, Copy, Default)]
 pub struct Continue;
 
