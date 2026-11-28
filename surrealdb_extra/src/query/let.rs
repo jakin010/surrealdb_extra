@@ -102,6 +102,20 @@ impl Let {
     ) -> Result<surrealdb::method::Query<'_, C>, QueryError> {
         Ok(self.build()?.db(db))
     }
+
+    /// Builds, then gives the SDK query for the SDK transaction `transaction`
+    /// with the SQL set and the variables bound (see
+    /// [`Query::db_transaction`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails with the [`QueryError`] that [`build`](Self::build) returns.
+    #[cfg(feature = "surrealdb")]
+    pub fn db_transaction<C: surrealdb::Connection>(
+        self, transaction: &surrealdb::method::Transaction<C>,
+    ) -> Result<surrealdb::method::Query<'_, C>, QueryError> {
+        Ok(self.build()?.db_transaction(transaction))
+    }
 }
 
 impl Sealed for Let {

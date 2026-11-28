@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb::types::{RecordId, Value};
@@ -238,6 +240,145 @@ fn question_mark_turns_a_build_error_into_the_sdk_error() {
                 .is_some_and(|error| error.to_string().contains("empty")),
             "unexpected error: {error:?}"
         );
+        Ok(())
+    });
+}
+
+#[test]
+fn db_takes_a_client_behind_a_deref_such_as_an_arc() {
+    run(async {
+        let db: Arc<Surreal<Db>> = Arc::new(seeded().await?);
+        let ages: Vec<i64> = Select::value(Expr::field("age"))
+            .from(tobie())
+            .db(&db)?
+            .await?
+            .check()?
+            .take(0)?;
+        assert_eq!(ages, [30]);
+        Ok(())
+    });
+}
+
+#[test]
+fn an_update_through_db_transaction_is_kept_after_commit() {
+    run(async {
+        let db = seeded().await?;
+        let transaction = db.clone().begin().await?;
+        Update::new(tobie())
+            .set_subtract("age", 5_i64)
+            .db_transaction(&transaction)?
+            .await?
+            .check()?;
+        let ages: Vec<i64> = Select::value(Expr::field("age"))
+            .from(tobie())
+            .db_transaction(&transaction)?
+            .await?
+            .check()?
+            .take(0)?;
+        assert_eq!(ages, [25]);
+        transaction.commit().await?;
+        let age: i64 = select_value(&db, "RETURN person:tobie.age").await?;
+        assert_eq!(age, 25);
+        Ok(())
+    });
+}
+
+#[test]
+fn an_update_through_db_transaction_is_undone_by_cancel() {
+    run(async {
+        let db = seeded().await?;
+        let transaction = db.clone().begin().await?;
+        Update::new(tobie())
+            .set("age", 99_i64)
+            .db_transaction(&transaction)?
+            .await?
+            .check()?;
+        transaction.cancel().await?;
+        let age: i64 = select_value(&db, "RETURN person:tobie.age").await?;
+        assert_eq!(age, 30);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_built_query_runs_through_query_db_transaction_and_can_chain_more() {
+    run(async {
+        let db = fresh().await?;
+        let transaction = db.clone().begin().await?;
+        let mut response = Let::new("x", 1_i64)
+            .build()?
+            .db_transaction(&transaction)
+            .query("RETURN $x + $extra")
+            .bind(("extra", 2_i64))
+            .await?
+            .check()?;
+        let sum: Option<i64> = response.take(1)?;
+        assert_eq!(sum, Some(3));
+        transaction.cancel().await?;
+        Ok(())
+    });
+}
+
+#[test]
+fn db_transaction_returns_the_build_error_without_sending_anything() {
+    run(async {
+        let db = fresh().await?;
+        let transaction = db.clone().begin().await?;
+        let error = Batch::new().db_transaction(&transaction).err();
+        assert!(
+            matches!(error, Some(QueryError::EmptyBatch { .. })),
+            "{error:?}"
+        );
+        transaction.cancel().await?;
+        Ok(())
+    });
+}
+
+#[test]
+fn every_builder_runs_through_db_transaction() {
+    run(async {
+        let db = seeded().await?;
+        let transaction = db.clone().begin().await?;
+        let jaime = RecordId::new("person", "jaime");
+        Create::new(jaime.clone())
+            .set("age", 40_i64)
+            .db_transaction(&transaction)?
+            .await?
+            .check()?;
+        Delete::new(tobie())
+            .db_transaction(&transaction)?
+            .await?
+            .check()?;
+        Let::new("limit", 5_i64)
+            .db_transaction(&transaction)?
+            .await?
+            .check()?;
+        let then: Option<String> = If::when(true)
+            .then(Expr::value("then"))
+            .db_transaction(&transaction)?
+            .await?
+            .check()?
+            .take(0)?;
+        assert_eq!(then.as_deref(), Some("then"));
+        let otherwise: Option<String> = If::when(false)
+            .then(Expr::value("then"))
+            .otherwise(Expr::value("otherwise"))
+            .db_transaction(&transaction)?
+            .await?
+            .check()?
+            .take(0)?;
+        assert_eq!(otherwise.as_deref(), Some("otherwise"));
+        let ages: Vec<i64> = Batch::new()
+            .statement(Update::new(jaime).set("age", 41_i64))
+            .statement(Select::value(Expr::field("age")).from("person"))
+            .db_transaction(&transaction)?
+            .await?
+            .check()?
+            .take(1)?;
+        assert_eq!(ages, [41]);
+        transaction.commit().await?;
+        let ages: Vec<i64> = select_value(&db, "SELECT VALUE age FROM person").await?;
+        assert_eq!(ages, [41]);
         Ok(())
     });
 }

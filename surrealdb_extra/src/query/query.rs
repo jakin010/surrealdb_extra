@@ -50,6 +50,19 @@ impl Query {
     ) -> surrealdb::method::Query<'_, C> {
         db.query(self.sql).bind(self.variables)
     }
+
+    /// The SDK query for the SDK transaction `transaction`, with the SQL set
+    /// and the variables bound: `transaction.query(sql).bind(variables)`.
+    ///
+    /// It runs inside that transaction, like [`db`](Self::db) runs on a
+    /// client. Chain more `.query(..)` and `.bind(..)` calls before awaiting
+    /// it.
+    #[cfg(feature = "surrealdb")]
+    pub fn db_transaction<C: surrealdb::Connection>(
+        self, transaction: &surrealdb::method::Transaction<C>,
+    ) -> surrealdb::method::Query<'_, C> {
+        transaction.query(self.sql).bind(self.variables)
+    }
 }
 
 impl fmt::Display for Query {
