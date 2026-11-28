@@ -2,8 +2,9 @@ use crate::query::QueryError;
 use crate::query::sql_writer::SqlWriter;
 
 /// A statement that can sit anywhere a statement goes: in a
-/// [`Block`](crate::query::Block), an `IF` branch, a subquery, a batch or a
-/// transaction.
+/// [`Block`](crate::query::Block), an `IF` branch, a batch or a
+/// transaction. Those that also implement
+/// [`IntoExpr`](crate::query::IntoExpr) nest as a subquery too.
 ///
 /// These types implement it: `Select`, `Create<D>`, `Update<D>`,
 /// `Upsert<D>`, `Delete`, `Insert<D>`, `Relate<D>`, `Let`, `If`, `IfElse`,

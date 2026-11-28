@@ -3,7 +3,7 @@ use surrealdb::engine::local::Db;
 use surrealdb::types::{SurrealValue, Value};
 use surrealdb_extra::query::{
     Batch, Block, Break, BuildOptions, Continue, Create, Expr, For, If, Let, QueryError, Raw,
-    Select,
+    Return, Select,
 };
 
 use crate::embedded_db::{TestError, assert_variables, fetch, fresh, run, select_value};
@@ -60,6 +60,26 @@ fn a_for_over_an_array_runs_the_body_for_each_element_and_gives_none() {
             Value::None
         );
         assert_eq!(created_values(&db).await?, vec![1, 2, 3]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_return_in_the_body_stops_the_loop_and_becomes_the_result() {
+    run(async {
+        let db = fresh().await?;
+        let query = For::new(
+            "n",
+            vec![1, 2, 3],
+            Block::new()
+                .statement(
+                    If::when(Expr::param("n").eq(2)).then(Return::new(Expr::param("n") * 10)),
+                )
+                .statement(Create::new("c").set("v", Expr::param("n"))),
+        )
+        .build()?;
+        assert_eq!(fetch::<Value>(&db, query).await?, 20_i64.into_value());
+        assert_eq!(created_values(&db).await?, vec![1]);
         Ok(())
     });
 }

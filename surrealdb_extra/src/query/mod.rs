@@ -143,7 +143,9 @@
 //! A value is bound as the next generated variable, `$qb_0`, `$qb_1` and
 //! so on, never written into the text, so it can't change the query.
 //! [`Expr::inline`] writes a value into the text instead, which suits
-//! constants. `NONE` and `NULL` are always written as keywords.
+//! constants. `NONE` and `NULL` are always written as keywords, and the
+//! `LIMIT`, `START` and `TIMEOUT` amounts and the `SLEEP` duration as text.
+//! [`BuildOptions::inline_trusted_values`] writes every value into the text.
 //!
 //! `Debug` of a [`Query`], an [`Expr`] or a builder prints each bound value
 //! as `<redacted>`, so they can be logged. An inlined value is part of the
@@ -197,8 +199,9 @@
 //! - **Results:** in a [`Batch`], statement `n` (counting from 0) is result
 //!   `n` of the response; in a [`Transaction`], `BEGIN` takes a result, so
 //!   it is result `n + 1`. A `LET` takes a result slot like any statement.
-//! - **`UPSERT`:** an [`Upsert`] whose `WHERE` matches nothing creates one
-//!   record, and so does one on a record id that doesn't exist. Without a
+//! - **`UPSERT`:** on a table target, an [`Upsert`] whose `WHERE` matches
+//!   nothing creates one record. A record id that doesn't exist is created,
+//!   and an existing record that fails the `WHERE` is left unchanged. Without a
 //!   `WHERE`, `UPSERT person SET ..` creates a new record and updates none
 //!   of the existing ones.
 //! - **`RETURN`:** at the top level of a batch, [`Return`] is one more
@@ -276,7 +279,7 @@ pub use statement::{
 /// let info = raw!("INFO FOR TABLE {table:ident}");
 /// assert_eq!(info.build().unwrap().sql(), "INFO FOR TABLE person");
 ///
-/// // Raw::new("SELECT * FROM ").append_name(&t).append_text(" WHERE name = $name")
+/// // Raw::new("SELECT * FROM ").append_name(&t).append_text(" WHERE name = $name").bind("name", name)
 /// let archived = raw!("SELECT * FROM {t:ident} WHERE name = {name}", t = "user-archive");
 /// assert_eq!(
 ///     archived.build().unwrap().sql(),

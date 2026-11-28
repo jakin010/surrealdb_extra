@@ -9,7 +9,9 @@ use crate::query::{Block, BuildOptions, Expr, IntoExpr, Query, QueryError, State
 /// The body runs once for each element of the iterable, an array, a range
 /// or a subquery, with `$name` set to that element. [`Break`](crate::query::Break)
 /// stops the loop and [`Continue`](crate::query::Continue) skips to the next
-/// element. The statement gives `NONE`. `$name` is set only inside the body:
+/// element. The statement gives `NONE`, or the value of a
+/// [`Return`](crate::query::Return) in its body, which also stops the loop.
+/// `$name` is set only inside the body:
 /// after the loop, an outer variable of the same name holds its old value
 /// again.
 ///

@@ -19,7 +19,7 @@ surrealdb_extra = "0.14"
 | `table` | yes | The `Table` trait and `#[derive(Table)]` |
 | `repr` | no | `#[derive(SurrealValueRepr)]` for integer enums |
 | `query` | no | The query builder; no new dependency |
-| `surrealdb` | no | The builders' `db` methods; turns on `query` and adds the `surrealdb` 4.0 dependency, without its default features |
+| `surrealdb` | no | The builders' `db` and `db_transaction` methods; turns on `query` and adds the `surrealdb` 4.0 dependency, without its default features |
 
 ## Table
 
@@ -72,7 +72,7 @@ assert_eq!(Status::kind_of().to_sql(), "0 | 1 | 7");
 
 ## Query builder (`query` feature)
 
-The builders in `surrealdb_extra::query` render SurrealQL text together with the variables to bind with it. Every value you pass where a value goes is bound as a variable (`$qb_0`, `$qb_1`, ...), not written into the text, so user input can't change the query. The exceptions are written as text: `NONE` and `NULL` as keywords, the `LIMIT`, `START` and `TIMEOUT` amounts, and values you pass to `Expr::inline`.
+The builders in `surrealdb_extra::query` render SurrealQL text together with the variables to bind with it. Every value you pass where a value goes is bound as a variable (`$qb_0`, `$qb_1`, ...), not written into the text, so user input can't change the query. The exceptions are written as text: `NONE` and `NULL` as keywords, the `LIMIT`, `START` and `TIMEOUT` amounts, the `SLEEP` duration, values you pass to `Expr::inline`, and every value under `BuildOptions::inline_trusted_values` (see [Build options](#build-options)).
 
 ```rust
 use surrealdb_extra::query::{Create, Expr, Select};
@@ -127,7 +127,7 @@ assert_eq!(ids.sql(), "SELECT VALUE id FROM person");
 
 ### Writing records
 
-`Upsert` has the methods of `Update`. Where its `WHERE` matches nothing, or its record id doesn't exist, it creates the record.
+`Upsert` has the methods of `Update`. On a table target, a `WHERE` that matches nothing creates one record. A record id that doesn't exist is created, and an existing record that fails the `WHERE` is left unchanged.
 
 ```rust
 use std::time::Duration;

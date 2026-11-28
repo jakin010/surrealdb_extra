@@ -99,7 +99,9 @@ use crate::types::{Duration, RecordId, SurrealValue, Table, ToSql};
 ///     .content(Value::None);
 /// ```
 ///
-/// `RELATE` has no `UNSET`, `MERGE`, `PATCH`, `REPLACE` or `WHERE`.
+/// The builder offers `SET` and `CONTENT` only; write SurrealQL's `UNSET`,
+/// `MERGE`, `PATCH` or `REPLACE` with [`raw!`](crate::query::raw).
+/// `RELATE` has no `WHERE`.
 ///
 /// A builder nests in an expression or as a target, in parentheses, its
 /// values numbered on from the outer query's. `Debug` prints each bound

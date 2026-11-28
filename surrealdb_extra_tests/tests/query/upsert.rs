@@ -80,6 +80,26 @@ fn a_where_that_matches_nothing_creates_one_record() {
 }
 
 #[test]
+fn a_where_on_a_record_id_creates_a_missing_record_and_leaves_an_existing_one() {
+    run(async {
+        let db = fresh().await?;
+        db.query("CREATE person:1 SET a = 2").await?.check()?;
+        let upsert = |key| {
+            Upsert::new(person(key))
+                .set("a", 1)
+                .condition(Expr::field("a").eq(5))
+                .build()
+        };
+        let changed: Vec<Value> = fetch(&db, upsert(1)?).await?;
+        assert!(changed.is_empty(), "{changed:?}");
+        assert_eq!(record(&db, person(1)).await?, object! { a: 2 }.into_value());
+        let _: Vec<Value> = fetch(&db, upsert(2)?).await?;
+        assert_eq!(record(&db, person(2)).await?, object! { a: 1 }.into_value());
+        Ok(())
+    });
+}
+
+#[test]
 fn a_where_that_matches_updates_only_the_matching_records() {
     run(async {
         let db = fresh().await?;
