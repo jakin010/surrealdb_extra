@@ -248,14 +248,16 @@ impl RawInput {
         };
 
         // A named argument that is spliced is evaluated once, before the
-        // chain; a captured variable is only borrowed, so it stays usable.
+        // chain, as a `match` scrutinee so a temporary it borrows lives
+        // through the chain; a captured variable is only borrowed, so it
+        // stays usable.
         let mut arguments = Vec::new();
         let mut spliced = Vec::new();
         for (index, name) in template.ident_names.iter().enumerate() {
             if given.iter().any(|(known, _)| known == name) {
                 let variable = Ident::new(&format!("__raw_argument_{index}"), span);
                 let value = value_of(name);
-                arguments.push(quote!(let #variable = #value;));
+                arguments.push((variable.clone(), value));
                 spliced.push((name, quote!(#variable)));
             } else {
                 spliced.push((name, value_of(name)));
@@ -295,11 +297,10 @@ impl RawInput {
         let raw = quote! {
             #krate::query::Raw::new(#first) #(#appends)* #(#bindings)*
         };
-        if arguments.is_empty() {
-            Ok(raw)
-        } else {
-            Ok(quote!({ #(#arguments)* #raw }))
-        }
+        Ok(arguments.into_iter().rev().fold(
+            raw,
+            |inner, (variable, value)| quote!(match #value { #variable => #inner }),
+        ))
     }
 }
 
@@ -459,8 +460,8 @@ mod tests {
 
         let expanded = expansion(quote!("{x:ident} = {x} AND {y:ident}", y = name())).unwrap();
         let expected = quote! {
-            {
-                let __raw_argument_1 = name();
+            match name() {
+                __raw_argument_1 =>
                 ::surrealdb_extra::query::Raw::new("")
                     .append_name(&x)
                     .append_text(" = $x AND ")
@@ -475,8 +476,8 @@ mod tests {
     fn a_named_argument_spliced_and_bound_is_evaluated_once() {
         let expanded = expansion(quote!("{t:ident} {t} {t:ident}", t = make())).unwrap();
         let expected = quote! {
-            {
-                let __raw_argument_0 = make();
+            match make() {
+                __raw_argument_0 =>
                 ::surrealdb_extra::query::Raw::new("")
                     .append_name(&__raw_argument_0)
                     .append_text(" $t ")

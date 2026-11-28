@@ -486,3 +486,14 @@ fn ident_placeholders_run_on_the_database() {
         Ok(())
     });
 }
+
+#[test]
+fn an_ident_named_argument_may_borrow_a_temporary() {
+    let query = raw!(
+        "INFO FOR TABLE {t:ident}",
+        t = String::from("person").as_str()
+    )
+    .build()
+    .unwrap();
+    assert_eq!(query.sql(), "INFO FOR TABLE person");
+}
