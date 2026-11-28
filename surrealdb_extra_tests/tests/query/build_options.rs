@@ -1,8 +1,8 @@
 use std::str::FromStr;
 
 use surrealdb::types::{
-    Bytes, Datetime, Decimal, Duration, Number, Object, RecordId, RecordIdKeyRange, SurrealValue,
-    Table, Uuid, Value,
+    Array, Bytes, Datetime, Decimal, Duration, Number, Object, RecordId, RecordIdKeyRange,
+    SurrealValue, Table, Uuid, Value,
 };
 use surrealdb_extra::query::{
     Batch, Block, BuildOptions, Create, Expr, Let, Order, Query, QueryError, Raw, Select, Throw,
@@ -38,6 +38,11 @@ fn values_of_every_kind() -> Result<Vec<(&'static str, Value)>, TestError> {
     let mut object_with_table = Object::new();
     object_with_table.insert("table", Table::from("person"));
     object_with_table.insert("odd key", "it's");
+    let mut object_with_number_words = Object::new();
+    object_with_number_words.insert("NaN", 1_i64);
+    object_with_number_words.insert("Infinity", 2_i64);
+    let mut record_key_object = Object::new();
+    record_key_object.insert("NaN", Table::from("person"));
     Ok(vec![
         ("true", true.into_value()),
         ("false", false.into_value()),
@@ -70,8 +75,51 @@ fn values_of_every_kind() -> Result<Vec<(&'static str, Value)>, TestError> {
             "range record id",
             RecordId::new("person", RecordIdKeyRange::from(1..5)).into_value(),
         ),
+        (
+            "keyword table record id",
+            RecordId::new("select", "x").into_value(),
+        ),
+        (
+            "none table record id",
+            RecordId::new("none", "x").into_value(),
+        ),
+        (
+            "true table record id",
+            RecordId::new("true", "x").into_value(),
+        ),
+        (
+            "NaN table record id",
+            RecordId::new("NaN", "x").into_value(),
+        ),
+        (
+            "NaN key record id",
+            RecordId::new("person", "NaN").into_value(),
+        ),
+        (
+            "Infinity key record id",
+            RecordId::new("person", "Infinity").into_value(),
+        ),
+        (
+            "array key record id",
+            RecordId::new(
+                "t",
+                Array::from(vec![
+                    Table::from("person").into_value(),
+                    RecordId::new("select", "x").into_value(),
+                ]),
+            )
+            .into_value(),
+        ),
+        (
+            "object key record id",
+            RecordId::new("t", record_key_object).into_value(),
+        ),
         ("array", vec![1_i64, 2, 3].into_value()),
         ("object", Value::Object(object)),
+        (
+            "object with NaN and Infinity keys",
+            Value::Object(object_with_number_words),
+        ),
         ("bytes", Bytes::from(vec![0_u8, 1, 255]).into_value()),
         ("none", Value::None),
         ("null", Value::Null),
@@ -145,7 +193,7 @@ fn tables_inside_an_inlined_array_or_object_render_through_type_table() {
         .unwrap();
     assert_eq!(
         query.sql(),
-        "{ a: type::table('person'), \"odd key\": [type::table('user')] }"
+        "{ a: type::table('person'), 'odd key': [type::table('user')] }"
     );
 }
 

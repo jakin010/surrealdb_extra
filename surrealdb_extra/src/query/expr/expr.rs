@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::operator::Operator;
 use super::{Field, GraphStep, IntoExpr, Raw};
 use crate::query::redacted::Redacted;
-use crate::query::sql_writer::{SqlWriter, is_identifier};
+use crate::query::sql_writer::{SqlWriter, is_identifier, object_key};
 use crate::query::statement::Sealed;
 use crate::query::{BuildOptions, Query, QueryError, Statement};
 use crate::types::{SurrealValue, ToSql, Value};
@@ -864,25 +864,6 @@ impl fmt::Debug for Node {
             Self::Array(items) => formatter.debug_list().entries(items).finish(),
         }
     }
-}
-
-/// An object key as SurrealQL reads it: bare when it is an identifier,
-/// keywords included, but `NaN` and `Infinity`, which the lexer reads as
-/// numbers; a single-quoted string otherwise.
-fn object_key(key: &str) -> String {
-    if is_identifier(key) && key != "NaN" && key != "Infinity" {
-        return key.to_string();
-    }
-    let mut quoted = String::with_capacity(key.len() + 2);
-    quoted.push('\'');
-    for character in key.chars() {
-        if matches!(character, '\'' | '\\') {
-            quoted.push('\\');
-        }
-        quoted.push(character);
-    }
-    quoted.push('\'');
-    quoted
 }
 
 #[cfg(test)]

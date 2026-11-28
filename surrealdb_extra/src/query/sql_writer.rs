@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::{BuildOptions, Query, QueryError};
-use crate::types::{Object, SurrealValue, ToSql, Value, Variables};
+use crate::types::{Array, Object, RecordId, RecordIdKey, SurrealValue, ToSql, Value, Variables};
 
 /// The prefix of the variables the writer generates for bound values.
 pub(crate) const GENERATED_PREFIX: &str = "qb_";
@@ -146,9 +146,11 @@ impl SqlWriter {
         self.variables.insert(name, value);
     }
 
-    /// Writes a value's `ToSql` form, but a table, which SurrealDB reads
-    /// bare as a field, as `type::table('name')`, also inside an array or
-    /// an object.
+    /// Writes a value as SurrealQL text that reads back as the same value.
+    /// `ToSql` mostly does, but writes a table bare, which SurrealDB reads
+    /// as a field, and writes some object keys and record ids SurrealDB
+    /// can't parse. A table becomes `type::table('name')`, and arrays,
+    /// objects and record ids are walked so their parts are fixed too.
     fn push_inlined(&mut self, value: &Value) {
         match value {
             Value::Table(table) => {
@@ -157,51 +159,54 @@ impl SqlWriter {
                     .push_str(&Value::String(table.as_str().to_string()).to_sql());
                 self.sql.push(')');
             }
-            Value::Array(array) if array.iter().any(Self::holds_table) => {
-                self.sql.push('[');
-                for (position, element) in array.iter().enumerate() {
-                    if position > 0 {
-                        self.sql.push_str(", ");
-                    }
-                    self.push_inlined(element);
-                }
-                self.sql.push(']');
-            }
-            Value::Object(object) if object.values().any(Self::holds_table) => {
-                self.sql.push_str("{ ");
-                for (position, (key, element)) in object.iter().enumerate() {
-                    if position > 0 {
-                        self.sql.push_str(", ");
-                    }
-                    self.sql.push_str(&Self::object_key_sql(key));
-                    self.sql.push_str(": ");
-                    self.push_inlined(element);
-                }
-                self.sql.push_str(" }");
-            }
+            Value::Array(array) => self.push_inlined_array(array),
+            Value::Object(object) => self.push_inlined_object(object),
+            Value::RecordId(record_id) => self.push_inlined_record_id(record_id),
             value => self.sql.push_str(&value.to_sql()),
         }
     }
 
-    fn holds_table(value: &Value) -> bool {
-        match value {
-            Value::Table(_) => true,
-            Value::Array(array) => array.iter().any(Self::holds_table),
-            Value::Object(object) => object.values().any(Self::holds_table),
-            _ => false,
+    fn push_inlined_array(&mut self, array: &Array) {
+        self.sql.push('[');
+        for (position, element) in array.iter().enumerate() {
+            if position > 0 {
+                self.sql.push_str(", ");
+            }
+            self.push_inlined(element);
         }
+        self.sql.push(']');
     }
 
-    /// An object key as `Object`'s `ToSql` escapes it, which
-    /// `surrealdb-types` doesn't export on its own: the text between
-    /// `{ ` and `: NONE }` of a one-key object.
-    fn object_key_sql(key: &str) -> String {
-        let mut object = Object::new();
-        object.insert(key.to_string(), Value::None);
-        let sql = object.to_sql();
-        sql.strip_prefix("{ ")
-            .and_then(|rest| rest.strip_suffix(": NONE }"))
-            .map_or_else(|| sql.clone(), str::to_string)
+    fn push_inlined_object(&mut self, object: &Object) {
+        if object.is_empty() {
+            self.sql.push_str("{}");
+            return;
+        }
+        self.sql.push_str("{ ");
+        for (position, (key, element)) in object.iter().enumerate() {
+            if position > 0 {
+                self.sql.push_str(", ");
+            }
+            self.sql.push_str(&object_key(key));
+            self.sql.push_str(": ");
+            self.push_inlined(element);
+        }
+        self.sql.push_str(" }");
+    }
+
+    /// `ToSql` writes a keyword table (`select:x`) and a `NaN` or `Infinity`
+    /// key bare, which SurrealDB fails to parse.
+    fn push_inlined_record_id(&mut self, record_id: &RecordId) {
+        self.sql.push_str(&escape_name(record_id.table.as_str()));
+        self.sql.push(':');
+        match &record_id.key {
+            RecordIdKey::String(key) if key == "NaN" || key == "Infinity" => {
+                self.sql.push_str(&backticked(key));
+            }
+            RecordIdKey::Array(array) => self.push_inlined_array(array),
+            RecordIdKey::Object(object) => self.push_inlined_object(object),
+            key => self.sql.push_str(&key.to_sql()),
+        }
     }
 
     /// Binds a value under a name the user chose, without writing text: the
@@ -276,6 +281,25 @@ fn backticked(name: &str) -> String {
         quoted.push(character);
     }
     quoted.push('`');
+    quoted
+}
+
+/// An object key as SurrealQL reads it: bare when it is an identifier,
+/// keywords included, but `NaN` and `Infinity`, which the lexer reads as
+/// numbers; a single-quoted string otherwise.
+pub(crate) fn object_key(key: &str) -> String {
+    if is_identifier(key) && key != "NaN" && key != "Infinity" {
+        return key.to_string();
+    }
+    let mut quoted = String::with_capacity(key.len() + 2);
+    quoted.push('\'');
+    for character in key.chars() {
+        if matches!(character, '\'' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(character);
+    }
+    quoted.push('\'');
     quoted
 }
 
@@ -614,7 +638,7 @@ const KEYWORDS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Decimal, Number};
+    use crate::types::{Decimal, Number, Table};
 
     fn name(name: &str) -> String {
         let mut writer = SqlWriter::new();
@@ -918,8 +942,6 @@ mod tests {
 
     #[test]
     fn an_inlined_table_is_written_through_type_table_at_any_depth() {
-        use crate::types::Table;
-
         let mut object = Object::new();
         object.insert("t", Table::from("person"));
         object.insert("odd key", 1_i64);
@@ -933,7 +955,7 @@ mod tests {
             ),
             (
                 Value::Object(object),
-                "{ \"odd key\": 1, t: type::table('person'), value: [type::table('a`b')] }",
+                "{ 'odd key': 1, t: type::table('person'), value: [type::table('a`b')] }",
             ),
         ];
         for (value, expected) in cases {
@@ -943,17 +965,61 @@ mod tests {
         }
     }
 
+    fn inlined(value: Value) -> String {
+        let mut writer = writer(BuildOptions::new().inline_trusted_values());
+        writer.push_value(value);
+        writer.finish().sql().to_string()
+    }
+
     #[test]
-    fn an_object_key_is_escaped_as_object_escapes_it() {
-        for (key, expected) in [
-            ("a", "a"),
-            ("odd key", "\"odd key\""),
-            ("a`b", "\"a`b\""),
-            ("it's \"x\"", "\"it's \\\"x\\\"\""),
-            ("", "\"\""),
-        ] {
-            assert_eq!(SqlWriter::object_key_sql(key), expected, "key {key:?}");
+    fn an_inlined_record_id_quotes_a_keyword_table_and_a_nan_or_infinity_key() {
+        let cases = [
+            (RecordId::new("person", "x"), "person:x"),
+            (RecordId::new("select", "x"), "`select`:x"),
+            (RecordId::new("none", "x"), "`none`:x"),
+            (RecordId::new("true", "x"), "`true`:x"),
+            (RecordId::new("NaN", "x"), "`NaN`:x"),
+            (RecordId::new("person", "NaN"), "person:`NaN`"),
+            (RecordId::new("person", "Infinity"), "person:`Infinity`"),
+            (RecordId::new("person", "true"), "person:true"),
+            (RecordId::new("person", "a b"), "person:`a b`"),
+            (RecordId::new("person", -5_i64), "person:-5"),
+        ];
+        for (record_id, expected) in cases {
+            assert_eq!(inlined(record_id.into_value()), expected);
         }
+    }
+
+    #[test]
+    fn an_inlined_record_id_key_is_walked_like_a_value() {
+        let mut object = Object::new();
+        object.insert("NaN", 1_i64);
+        let array: Array = vec![
+            Table::from("person").into_value(),
+            RecordId::new("select", "x").into_value(),
+        ]
+        .into();
+        assert_eq!(
+            inlined(RecordId::new("t", array).into_value()),
+            "t:[type::table('person'), `select`:x]"
+        );
+        assert_eq!(
+            inlined(RecordId::new("t", object).into_value()),
+            "t:{ 'NaN': 1 }"
+        );
+    }
+
+    #[test]
+    fn inlined_object_keys_quote_nan_and_infinity() {
+        let mut object = Object::new();
+        object.insert("NaN", 1_i64);
+        object.insert("Infinity", 2_i64);
+        object.insert("select", 3_i64);
+        assert_eq!(
+            inlined(Value::Object(object)),
+            "{ 'Infinity': 2, 'NaN': 1, select: 3 }"
+        );
+        assert_eq!(inlined(Value::Object(Object::new())), "{}");
     }
 
     #[test]
