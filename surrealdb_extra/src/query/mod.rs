@@ -9,14 +9,17 @@
 //! - Statements: [`Select`], [`Create`], [`Update`], [`Upsert`],
 //!   [`Delete`], [`Insert`], [`Relate`], [`Let`], [`If`], [`For`] with
 //!   [`Break`] and [`Continue`], [`Return`], [`Throw`] and [`Sleep`].
-//! - Live queries: [`Live`] and [`Kill`], which go only at the top level of
-//!   a [`Batch`] or a [`Transaction`].
+//! - Live queries: [`Live`] and [`Kill`]. They are
+//!   [`TopLevelStatement`]s but not [`Statement`]s: a [`Batch`] or a
+//!   [`Transaction`] takes them, a [`Block`], an `IF` branch or a subquery
+//!   doesn't.
 //! - Several statements in one query: [`Batch`], and [`Transaction`] for
 //!   `BEGIN` ... `COMMIT` or `CANCEL`.
 //! - Expressions: [`Expr`] for fields, values, parameters, functions,
-//!   operators and subqueries; [`raw!`] and [`Raw`] for SurrealQL the
-//!   builders don't cover, with [`escape_name`] to quote a name in that
-//!   text as the builders do.
+//!   objects, arrays, operators and subqueries; [`Field`] with [`GraphStep`]
+//!   for graph paths; [`raw!`] and [`Raw`] for SurrealQL the builders don't
+//!   cover, with [`escape_name`] to quote a name in that text as the
+//!   builders do.
 //!
 //! Every builder's `build` returns a [`Query`], or the [`QueryError`] that
 //! names the first input that is wrong. The builders are `Clone`, `Send` and
@@ -39,6 +42,102 @@
 //! # Ok::<(), surrealdb_extra::query::QueryError>(())
 //! ```
 //!
+//! # Writing records
+//!
+//! [`Upsert`] has the methods of [`Update`]. [`Insert`] takes one value
+//! (an object or an array of objects) or rows of `VALUES`. [`Relate`]
+//! creates an edge between two records.
+//!
+//! ```
+//! use surrealdb_extra::query::{Expr, Insert, Relate, Returning, Upsert};
+//! use surrealdb_extra::types::{RecordId, object};
+//!
+//! let query = Upsert::new(RecordId::new("person", "tobie"))
+//!     .set("name", "Tobie")
+//!     .set_add("visits", 1)
+//!     .returning(Returning::After)
+//!     .build()?;
+//! assert_eq!(query.sql(), "UPSERT $qb_0 SET name = $qb_1, visits += $qb_2 RETURN AFTER");
+//!
+//! let query = Insert::into("person")
+//!     .value(vec![object! { id: 1, name: "Tobie" }, object! { id: 2, name: "Jaime" }])
+//!     .on_duplicate_set_add("visits", 1)
+//!     .build()?;
+//! assert_eq!(
+//!     query.sql(),
+//!     "INSERT INTO person $qb_0 ON DUPLICATE KEY UPDATE visits += $qb_1"
+//! );
+//!
+//! let query = Insert::into("person")
+//!     .fields(["id", "name"])
+//!     .values([Expr::value(1), Expr::value("Tobie")])
+//!     .ignore()
+//!     .build()?;
+//! assert_eq!(query.sql(), "INSERT IGNORE INTO person (id, name) VALUES ($qb_0, $qb_1)");
+//!
+//! let person = RecordId::new("person", "tobie");
+//! let article = RecordId::new("article", 1);
+//! let query = Relate::new(person, "likes", article).set("rating", 5).build()?;
+//! assert_eq!(query.sql(), "RELATE $qb_0->likes->$qb_1 SET rating = $qb_2");
+//! # Ok::<(), surrealdb_extra::query::QueryError>(())
+//! ```
+//!
+//! # Control flow
+//!
+//! [`For`] loops over an array, with [`Break`] and [`Continue`] in its body.
+//! [`Return`] gives a value, and [`Sleep`] pauses.
+//!
+//! ```
+//! use std::time::Duration;
+//!
+//! use surrealdb_extra::query::{Block, Break, Continue, Create, Expr, For, If, Return, Sleep};
+//!
+//! let query = For::new(
+//!     "n",
+//!     vec![1, 2, 3, 4],
+//!     Block::new()
+//!         .statement(If::when(Expr::param("n").eq(2)).then(Continue))
+//!         .statement(If::when(Expr::param("n").eq(4)).then(Break))
+//!         .statement(Create::new("counter").set("amount", Expr::param("n"))),
+//! )
+//! .build()?;
+//! assert_eq!(
+//!     query.sql(),
+//!     "FOR $n IN $qb_0 { IF $n = $qb_1 { CONTINUE }; IF $n = $qb_2 { BREAK }; \
+//!      CREATE counter SET amount = $n }"
+//! );
+//!
+//! let query = Return::new(Expr::param("total")).build()?;
+//! assert_eq!(query.sql(), "RETURN $total");
+//!
+//! let query = Sleep::new(Duration::from_millis(500)).build()?;
+//! assert_eq!(query.sql(), "SLEEP 500ms");
+//! # Ok::<(), surrealdb_extra::query::QueryError>(())
+//! ```
+//!
+//! # Live queries
+//!
+//! [`Live`] watches a table; [`Kill`] stops a live query by its id. Both
+//! build on their own, or go at the top level of a [`Batch`] or a
+//! [`Transaction`].
+//!
+//! ```
+//! use surrealdb_extra::query::{Batch, Expr, Kill, Live};
+//!
+//! let query = Live::all()
+//!     .from("person")
+//!     .condition(Expr::field("age").gte(18))
+//!     .build()?;
+//! assert_eq!(query.sql(), "LIVE SELECT * FROM person WHERE age >= $qb_0");
+//!
+//! let query = Batch::new()
+//!     .statement(Live::diff().from("person"))
+//!     .statement(Kill::param("id"))
+//!     .build()?;
+//! assert_eq!(query.sql(), "LIVE SELECT DIFF FROM person; KILL $id;");
+//! # Ok::<(), surrealdb_extra::query::QueryError>(())
+//! ```
+//!
 //! # Bound and inlined values
 //!
 //! A value is bound as the next generated variable, `$qb_0`, `$qb_1` and
@@ -50,11 +149,38 @@
 //! as `<redacted>`, so they can be logged. An inlined value is part of the
 //! SQL text and does show: never inline a secret.
 //!
+//! # Build options
+//!
 //! Every builder, [`Expr`] and [`Raw`] also has `build_with`, which takes
-//! [`BuildOptions`]: a prefix for the generated variables, so fragments
-//! built on their own don't clash (`$adult_0` in place of `$qb_0`), or
-//! [`inline_trusted_values`](BuildOptions::inline_trusted_values), which
-//! writes every value into the text. Never use that with user input.
+//! [`BuildOptions`]:
+//!
+//! - [`prefix`](BuildOptions::prefix) names the generated variables, so
+//!   fragments built on their own don't clash: `$adult_0` in place of
+//!   `$qb_0`. A raw binding that starts with the prefix is then a build
+//!   error, as one starting with `qb_` always is.
+//! - [`inline_trusted_values`](BuildOptions::inline_trusted_values) writes
+//!   every value into the text and binds none. Never use it with user
+//!   input: a value written into the text can change the query.
+//!
+//! ```
+//! use surrealdb_extra::query::{BuildOptions, Create, Expr};
+//! use surrealdb_extra::types::RecordId;
+//!
+//! let fragment = Expr::field("age")
+//!     .gte(18)
+//!     .build_with(BuildOptions::new().prefix("adult"))?;
+//! assert_eq!(fragment.sql(), "age >= $adult_0");
+//!
+//! let seed = Create::new(RecordId::new("person", "tobie"))
+//!     .set("name", "Tobie")
+//!     .build_with(BuildOptions::new().inline_trusted_values())?;
+//! assert_eq!(seed.sql(), "CREATE person:tobie SET name = 'Tobie'");
+//! # Ok::<(), surrealdb_extra::query::QueryError>(())
+//! ```
+//!
+//! With the `surrealdb` feature, every builder and [`Query`] also has
+//! `db_transaction`, which runs the query inside an SDK transaction
+//! (`surrealdb::method::Transaction`) the way `db` runs it on a client.
 //!
 //! # Good to know
 //!
@@ -71,6 +197,18 @@
 //! - **Results:** in a [`Batch`], statement `n` (counting from 0) is result
 //!   `n` of the response; in a [`Transaction`], `BEGIN` takes a result, so
 //!   it is result `n + 1`. A `LET` takes a result slot like any statement.
+//! - **`UPSERT`:** an [`Upsert`] whose `WHERE` matches nothing creates one
+//!   record, and so does one on a record id that doesn't exist. Without a
+//!   `WHERE`, `UPSERT person SET ..` creates a new record and updates none
+//!   of the existing ones.
+//! - **`RETURN`:** at the top level of a batch, [`Return`] is one more
+//!   result and later statements still run. In an `IF` block it ends the
+//!   block with its value; in a `FOR` body it stops the loop. In a block
+//!   inside a top-level statement it ends that whole statement: in
+//!   `LET $v = IF true { RETURN 1 }`, `$v` stays `NONE`.
+//! - **`LIVE` on a parameter:** the table must exist when [`Live`] runs,
+//!   and a parameter must hold a table, as `type::table('person')` gives;
+//!   a string fails.
 
 #![warn(missing_docs)]
 
