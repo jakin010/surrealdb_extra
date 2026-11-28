@@ -1,5 +1,5 @@
 use surrealdb::types::{RecordId, SurrealValue, Value};
-use surrealdb_extra::query::{Expr, Select, SelectFields};
+use surrealdb_extra::query::{Expr, Field, Select, SelectFields};
 use surrealdb_extra::table::Table;
 
 use crate::embedded_db::{fetch, fresh, run, select_value};
@@ -54,6 +54,20 @@ fn select_all_renders_every_field_from_the_table() {
     let query = <Person as Table>::select_all().build().unwrap();
     assert_eq!(query.sql(), "SELECT * FROM person");
     assert!(query.variables().is_empty());
+}
+
+#[test]
+fn select_value_renders_the_values_of_one_expression_from_the_table() {
+    let query = Person::select_value(Field::new("name")).build().unwrap();
+    assert_eq!(query.sql(), "SELECT VALUE name FROM person");
+    assert!(query.variables().is_empty());
+}
+
+#[test]
+fn select_value_binds_a_string_as_a_value_like_every_expression() {
+    let query = Person::select_value("name").build().unwrap();
+    assert_eq!(query.sql(), "SELECT VALUE $qb_0 FROM person");
+    assert_eq!(query.variables().get("qb_0"), Some(&"name".into_value()));
 }
 
 #[test]
@@ -116,6 +130,13 @@ fn the_shortcuts_equal_the_builders_they_stand_for() {
     assert_eq!(
         Person::select(["name"]).build().unwrap().sql(),
         fields.from("person").build().unwrap().sql()
+    );
+    assert_eq!(
+        Person::select_value(Expr::field("name")).build().unwrap(),
+        Select::value(Expr::field("name"))
+            .from("person")
+            .build()
+            .unwrap()
     );
 }
 
@@ -190,6 +211,10 @@ fn the_database_runs_every_shortcut() {
         )
         .await?;
         assert_eq!(rows.len(), 1);
+        let mut ages: Vec<i64> =
+            fetch(&db, Person::select_value(Field::new("age")).build()?).await?;
+        ages.sort_unstable();
+        assert_eq!(ages, [11, 31]);
 
         let _: Value = fetch(&db, Person::delete_record("tobie").build()?).await?;
         let rows: Vec<Value> = fetch(&db, Person::select_all().build()?).await?;

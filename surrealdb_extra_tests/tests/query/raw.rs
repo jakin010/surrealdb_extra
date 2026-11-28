@@ -2,7 +2,7 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb::types::{Duration, RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
-    Batch, Expr, Order, Query, QueryError, Raw, Select, Selection, Update, raw,
+    Batch, Expr, Field, Order, Query, QueryError, Raw, Select, Selection, Update, raw,
 };
 use surrealdb_extra::table::Table;
 
@@ -346,16 +346,17 @@ fn a_table_shortcut_as_an_in_subquery_matches_its_records() {
         )
         .await?
         .check()?;
-        let active_teams = Team::select(["id"]).condition(Expr::field("active").eq(true));
+        let active_teams =
+            Team::select_value(Field::new("id")).condition(Expr::field("active").eq(true));
         let query = Select::value(Expr::field("name"))
             .from("member")
-            .condition(Expr::field("team").is_in(Expr::subquery(active_teams).part("id")))
+            .condition(Expr::field("team").is_in(active_teams))
             .order(Order::by("name"))
             .build()?;
         assert_eq!(
             query.sql(),
             "SELECT VALUE name FROM member \
-             WHERE team IN (SELECT id FROM team WHERE active = $qb_0).id ORDER BY name"
+             WHERE team IN (SELECT VALUE id FROM team WHERE active = $qb_0) ORDER BY name"
         );
         assert_eq!(query.variables().len(), 1);
         assert_eq!(query.variables().get("qb_0"), Some(&true.into_value()));

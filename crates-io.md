@@ -112,7 +112,7 @@ assert_eq!(query.sql(), "SELECT * FROM person WHERE test IN (SELECT VALUE test F
 With the `table` feature too, a `Table` struct has shortcuts that start a builder on its table:
 
 ```rust
-use surrealdb_extra::query::Expr;
+use surrealdb_extra::query::{Expr, Field};
 use surrealdb_extra::table::Table;
 
 #[derive(Table)]
@@ -120,6 +120,9 @@ struct Person;
 
 let query = Person::select_all().condition(Expr::field("age").gte(18)).build().unwrap();
 assert_eq!(query.sql(), "SELECT * FROM person WHERE age >= $qb_0");
+
+let ids = Person::select_value(Field::new("id")).build().unwrap();
+assert_eq!(ids.sql(), "SELECT VALUE id FROM person");
 ```
 
 ### Transactions and batches

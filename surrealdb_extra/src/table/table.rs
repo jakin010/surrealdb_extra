@@ -1,5 +1,5 @@
 #[cfg(feature = "query")]
-use crate::query::{Create, Delete, NoData, Select, Selection, Update};
+use crate::query::{Create, Delete, IntoExpr, NoData, Select, Selection, Update};
 use crate::types::{RecordId, RecordIdKey};
 
 /// A database table. Derive it with `#[derive(Table)]`.
@@ -8,6 +8,7 @@ use crate::types::{RecordId, RecordIdKey};
     feature = "query",
     doc = "With the `query` feature, every table also gets query shortcuts:
 [`select`](Table::select), [`select_all`](Table::select_all),
+[`select_value`](Table::select_value),
 [`create`](Table::create), [`create_record`](Table::create_record),
 [`update`](Table::update), [`update_record`](Table::update_record),
 [`delete`](Table::delete) and [`delete_record`](Table::delete_record).
@@ -17,7 +18,7 @@ its records."
 #[cfg_attr(
     not(feature = "query"),
     doc = "With the `query` feature, every table also gets query shortcuts:
-`select`, `select_all`, `create`, `create_record`, `update`,
+`select`, `select_all`, `select_value`, `create`, `create_record`, `update`,
 `update_record`, `delete` and `delete_record`. They start a query builder
 aimed at the table or at one of its records."
 )]
@@ -66,6 +67,33 @@ pub trait Table {
     #[cfg(feature = "query")]
     fn select_all() -> Select {
         Select::all().from(Self::TABLE_NAME)
+    }
+
+    /// Selects one expression's values from this table, not objects:
+    /// `SELECT VALUE id FROM person`.
+    ///
+    /// The same as [`Select::value`]`(expr).from(Self::TABLE_NAME)`. As
+    /// everywhere an expression is taken, a string is a bound value, so a
+    /// field is named with [`Field`](crate::query::Field) or
+    /// [`Expr::field`](crate::query::Expr::field).
+    ///
+    /// ```
+    /// use surrealdb_extra::query::{Expr, Field};
+    /// use surrealdb_extra::table::Table;
+    ///
+    /// #[derive(Table)]
+    /// #[table(name = "person")]
+    /// struct Person;
+    ///
+    /// let query = Person::select_value(Field::new("id"))
+    ///     .condition(Expr::field("age").gte(18))
+    ///     .build()?;
+    /// assert_eq!(query.sql(), "SELECT VALUE id FROM person WHERE age >= $qb_0");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    #[cfg(feature = "query")]
+    fn select_value(expr: impl IntoExpr) -> Select {
+        Select::value(expr).from(Self::TABLE_NAME)
     }
 
     /// Creates a record in this table with a random ID: `CREATE person`.
