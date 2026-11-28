@@ -4,7 +4,7 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use surrealdb::types::{RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
-    Batch, Block, Create, Expr, Field, If, Order, Query, QueryError, Select, Selection,
+    Batch, Block, Create, Expr, Field, GraphStep, If, Order, Query, QueryError, Select, Selection,
 };
 
 use crate::embedded_db::{TestError, fetch, fresh, run, select_value};
@@ -1313,4 +1313,298 @@ fn a_nullish_or_path_base_is_grouped_and_reads_the_chosen_value() {
         assert_eq!(value, int(1));
         Ok(())
     });
+}
+
+// AC-15: filtered graph steps
+
+/// `person:a` likes `person:b` (`w = 1`), follows `person:c` (`w = 2`),
+/// archives `person:d` through `user-archive`, and manages `profile:b`
+/// (`role = 'owner'`, username `bob`) and `profile:c` (`role = 'staff'`).
+async fn graph_seeded() -> Result<Surreal<Db>, surrealdb::Error> {
+    let db = fresh().await?;
+    db.query(
+        "CREATE person:a, person:b, person:c, person:d;
+         CREATE profile:b SET username = 'bob';
+         CREATE profile:c SET username = 'carl';
+         RELATE person:a->likes->person:b SET w = 1;
+         RELATE person:a->follows->person:c SET w = 2;
+         RELATE person:a->`user-archive`->person:d;
+         RELATE person:a->manages->profile:b SET role = 'owner';
+         RELATE person:a->manages->profile:c SET role = 'staff';",
+    )
+    .await?
+    .check()?;
+    Ok(db)
+}
+
+/// Runs `SELECT VALUE <path> FROM <from>`, checks the path's text, and
+/// returns the records the path reaches, sorted.
+async fn reached(
+    db: &Surreal<Db>, path: Expr, text: &str, from: RecordId,
+) -> Result<Vec<RecordId>, TestError> {
+    assert_eq!(path.clone().build()?.sql(), text);
+    let query = Select::value(path).from(from).build()?;
+    let mut rows: Vec<Vec<RecordId>> = fetch(db, query).await?;
+    assert_eq!(rows.len(), 1, "{text}");
+    let mut records = rows.remove(0);
+    records.sort_by_key(|record| format!("{record:?}"));
+    Ok(records)
+}
+
+fn graph_person(key: &str) -> RecordId {
+    RecordId::new("person", key)
+}
+
+#[test]
+fn the_filtered_graph_step_example_renders_exactly_and_returns_only_the_matching_records() {
+    run(async {
+        let db = graph_seeded().await?;
+        let usernames = Field::graph()
+            .outgoing(GraphStep::from("manages").condition(Expr::field("role").eq("owner")))
+            .outgoing("profile")
+            .part("username");
+        let built = Expr::field(usernames.clone()).build()?;
+        assert_eq!(
+            built.sql(),
+            "->(manages WHERE role = $qb_0)->profile.username"
+        );
+        assert_eq!(built.variables().len(), 1);
+        let query = Select::value(usernames).from(graph_person("a")).build()?;
+        let rows: Vec<Vec<String>> = fetch(&db, query).await?;
+        assert_eq!(rows, vec![vec![String::from("bob")]]);
+        Ok(())
+    });
+}
+
+#[test]
+fn each_graph_step_shape_renders_and_runs() {
+    run(async {
+        let db = graph_seeded().await?;
+        let this = || Expr::param("this");
+        let (a, b, c, d) = (
+            graph_person("a"),
+            graph_person("b"),
+            graph_person("c"),
+            graph_person("d"),
+        );
+        let cases: Vec<(Expr, &str, RecordId, Vec<RecordId>)> = vec![
+            (
+                this().outgoing("likes").outgoing("person"),
+                "$this->likes->person",
+                a.clone(),
+                vec![b.clone()],
+            ),
+            (
+                this().outgoing(GraphStep::any()).outgoing("person"),
+                "$this->?->person",
+                a.clone(),
+                vec![b.clone(), c.clone(), d.clone()],
+            ),
+            (
+                this().incoming("likes").incoming("person"),
+                "$this<-likes<-person",
+                b.clone(),
+                vec![a.clone()],
+            ),
+            (
+                this().both("likes").both("person"),
+                "$this<->likes<->person",
+                b.clone(),
+                vec![a.clone(), b.clone()],
+            ),
+            (
+                this()
+                    .outgoing(GraphStep::tables(["likes", "follows"]))
+                    .outgoing("person"),
+                "$this->(likes, follows)->person",
+                a.clone(),
+                vec![b.clone(), c.clone()],
+            ),
+            (
+                this()
+                    .outgoing(GraphStep::any().condition(Expr::field("w").eq(2)))
+                    .outgoing("person"),
+                "$this->(? WHERE w = $qb_0)->person",
+                a.clone(),
+                vec![c.clone()],
+            ),
+            (
+                this()
+                    .outgoing(GraphStep::from("likes").alias("liked"))
+                    .outgoing("person"),
+                "$this->(likes AS liked)->person",
+                a.clone(),
+                vec![b.clone()],
+            ),
+            (
+                this().outgoing("user-archive").outgoing("person"),
+                "$this->`user-archive`->person",
+                a.clone(),
+                vec![d.clone()],
+            ),
+            (
+                this()
+                    .outgoing(GraphStep::from("user-archive").condition(Expr::inline(true)))
+                    .outgoing("person"),
+                "$this->(`user-archive` WHERE true)->person",
+                a.clone(),
+                vec![d],
+            ),
+            (
+                this()
+                    .incoming(GraphStep::from("likes").condition(Expr::field("w").eq(1)))
+                    .incoming("person"),
+                "$this<-(likes WHERE w = $qb_0)<-person",
+                b.clone(),
+                vec![a.clone()],
+            ),
+            (
+                this()
+                    .incoming(GraphStep::from("likes").condition(Expr::field("w").eq(2)))
+                    .incoming("person"),
+                "$this<-(likes WHERE w = $qb_0)<-person",
+                b,
+                vec![],
+            ),
+            (
+                Expr::value(a.clone())
+                    .outgoing(
+                        GraphStep::tables(["likes", "follows"]).condition(Expr::field("w").gt(1)),
+                    )
+                    .outgoing("person"),
+                "$qb_0->(likes, follows WHERE w > $qb_1)->person",
+                a,
+                vec![c],
+            ),
+        ];
+        for (path, text, from, expected) in cases {
+            assert_eq!(reached(&db, path, text, from).await?, expected, "{text}");
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn a_graph_step_with_every_clause_runs_and_limits_the_edges() {
+    run(async {
+        let db = fresh().await?;
+        db.query(
+            "CREATE person:l;
+             FOR $i IN 1..=10 { RELATE person:l->likes->(type::record('person', $i)) SET n = $i; };",
+        )
+        .await?
+        .check()?;
+        for step in [
+            GraphStep::from("likes")
+                .condition(Expr::field("n").gt(1))
+                .limit(5)
+                .start(2)
+                .alias("liked"),
+            GraphStep::from("likes")
+                .alias("liked")
+                .start(2)
+                .condition(Expr::field("n").gt(1))
+                .limit(5),
+        ] {
+            let query = Select::fields([Field::graph().outgoing(step)])
+                .from(graph_person("l"))
+                .build()?;
+            assert!(
+                query
+                    .sql()
+                    .starts_with("SELECT ->(likes WHERE n > $qb_0 LIMIT 5 START 2 AS liked) FROM "),
+                "{}",
+                query.sql()
+            );
+            let rows: Vec<Value> = fetch(&db, query).await?;
+            assert_eq!(rows.len(), 1);
+            match object_field(&rows[0], "liked") {
+                Value::Array(edges) => assert_eq!(edges.len(), 5),
+                other => panic!("expected the liked edges, got {other:?}"),
+            }
+        }
+        let query = Select::value(Field::graph().outgoing(GraphStep::from("likes").start(8)))
+            .from(graph_person("l"))
+            .build()?;
+        let rows: Vec<Vec<RecordId>> = fetch(&db, query).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].len(), 2, "the edges after the first 8");
+        Ok(())
+    });
+}
+
+#[test]
+fn an_alias_only_step_names_the_result_field() {
+    run(async {
+        let db = graph_seeded().await?;
+        let query =
+            Select::fields([Field::graph().outgoing(GraphStep::from("likes").alias("liked"))])
+                .from(graph_person("a"))
+                .build()?;
+        assert!(
+            query.sql().starts_with("SELECT ->(likes AS liked) FROM "),
+            "{}",
+            query.sql()
+        );
+        let rows: Vec<Value> = fetch(&db, query).await?;
+        match object_field(&rows[0], "liked") {
+            Value::Array(edges) => assert_eq!(edges.len(), 1),
+            other => panic!("expected the liked edges, got {other:?}"),
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn an_empty_graph_step_list_or_table_name_fails_the_build() {
+    let error = Select::fields([Field::graph().outgoing(GraphStep::tables(Vec::<&str>::new()))])
+        .from("person")
+        .build()
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            QueryError::EmptyList {
+                clause: "graph step",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "empty list in `graph step`, which needs at least one item"
+    );
+    for path in [
+        Field::graph().outgoing(""),
+        Field::graph().incoming(GraphStep::from("").limit(1)),
+        Field::graph().both(GraphStep::tables(["likes", ""])),
+    ] {
+        let error = Select::fields([path]).from("person").build().unwrap_err();
+        assert!(
+            matches!(
+                error,
+                QueryError::EmptyName {
+                    kind: "graph table",
+                    clause: "fields",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    }
+    let error = Expr::param("p")
+        .outgoing(GraphStep::tables(Vec::<String>::new()))
+        .build()
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            QueryError::EmptyList {
+                clause: "graph step",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
 }

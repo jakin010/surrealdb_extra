@@ -4,12 +4,12 @@ use std::ops::{Add, Div, Mul, Not, Sub};
 use std::sync::Arc;
 
 use super::operator::Operator;
-use super::{Field, IntoExpr, Raw};
+use super::{Field, GraphStep, IntoExpr, Raw};
 use crate::query::redacted::Redacted;
 use crate::query::sql_writer::{SqlWriter, is_identifier};
 use crate::query::statement::Sealed;
 use crate::query::{BuildOptions, Query, QueryError, Statement};
-use crate::types::{SurrealValue, Table, ToSql, Value};
+use crate::types::{SurrealValue, ToSql, Value};
 
 /// A SurrealQL expression: a field, a value, a parameter, a function call,
 /// a path on one of these, or operators combining them.
@@ -265,22 +265,25 @@ impl Expr {
         self.with_path(|path| path.index(index))
     }
 
-    /// An outgoing graph step to `table`: `->table`.
+    /// An outgoing graph step: `->likes`, or `->(likes WHERE ..)` for a
+    /// filtered [`GraphStep`].
     #[must_use]
-    pub fn outgoing(self, table: impl Into<Table>) -> Self {
-        self.with_path(|path| path.outgoing(table))
+    pub fn outgoing(self, step: impl Into<GraphStep>) -> Self {
+        self.with_path(|path| path.outgoing(step))
     }
 
-    /// An incoming graph step from `table`: `<-table`.
+    /// An incoming graph step: `<-likes`, or `<-(likes WHERE ..)` for a
+    /// filtered [`GraphStep`].
     #[must_use]
-    pub fn incoming(self, table: impl Into<Table>) -> Self {
-        self.with_path(|path| path.incoming(table))
+    pub fn incoming(self, step: impl Into<GraphStep>) -> Self {
+        self.with_path(|path| path.incoming(step))
     }
 
-    /// A graph step to `table` in both directions: `<->table`.
+    /// A graph step in both directions: `<->likes`, or
+    /// `<->(likes WHERE ..)` for a filtered [`GraphStep`].
     #[must_use]
-    pub fn both(self, table: impl Into<Table>) -> Self {
-        self.with_path(|path| path.both(table))
+    pub fn both(self, step: impl Into<GraphStep>) -> Self {
+        self.with_path(|path| path.both(step))
     }
 
     /// `self = other`.
@@ -1033,6 +1036,39 @@ mod tests {
         assert_unbound(
             &user().outgoing("likes").part("title").index(0).all(),
             "$user->likes.title[0].*",
+        );
+    }
+
+    #[test]
+    fn filtered_graph_steps_render_on_expression_paths() {
+        let user = || Expr::param("user");
+        let query = built(
+            &user()
+                .outgoing(GraphStep::from("likes").condition(Expr::field("w").eq(1)))
+                .outgoing("person"),
+        )
+        .unwrap();
+        assert_eq!(query.sql(), "$user->(likes WHERE w = $qb_0)->person");
+        assert_eq!(query.variables().len(), 1);
+        assert_unbound(&user().outgoing(GraphStep::any()), "$user->?");
+        assert_unbound(
+            &user().incoming(GraphStep::tables(["a", "b"])),
+            "$user<-(a, b)",
+        );
+        assert_unbound(
+            &user().both(GraphStep::from("k").start(1).limit(2)),
+            "$user<->(k LIMIT 2 START 1)",
+        );
+        assert_unbound(
+            &(Expr::field("a") + Expr::field("b")).outgoing(GraphStep::from("t").alias("x")),
+            "(a + b)->(t AS x)",
+        );
+        let error = built(&user().outgoing(GraphStep::tables(Vec::<&str>::new()))).unwrap_err();
+        assert_eq!(
+            error,
+            QueryError::EmptyList {
+                clause: "graph step"
+            }
         );
     }
 
