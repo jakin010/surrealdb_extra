@@ -14,7 +14,9 @@ use crate::types::Table;
 /// A string is always a table name, escaped like one. An empty table name
 /// or parameter name makes `build` fail with [`QueryError::EmptyName`],
 /// and a parameter name that starts with `qb_`, the prefix of the
-/// generated variables, with [`QueryError::ReservedPrefix`].
+/// generated variables, or with the
+/// [`BuildOptions::prefix`](crate::query::BuildOptions::prefix) of the
+/// build, with [`QueryError::ReservedPrefix`].
 ///
 /// ```
 /// use surrealdb_extra::query::TableRef;
@@ -165,6 +167,26 @@ mod tests {
                 name: "qb_0".to_string(),
                 prefix: "qb_".to_string(),
             }
+        );
+    }
+
+    #[test]
+    fn a_param_name_with_the_set_prefix_is_reserved() {
+        let options = crate::query::BuildOptions::new().prefix("adult");
+        let mut writer = SqlWriter::from_options(options).unwrap();
+        let error = TableRef::param("adult_x")
+            .render(&mut writer, "insert")
+            .unwrap_err();
+        assert_eq!(
+            error,
+            QueryError::ReservedPrefix {
+                name: "adult_x".to_string(),
+                prefix: "adult_".to_string(),
+            }
+        );
+        assert_eq!(
+            rendered(TableRef::param("adult_x"), "insert").unwrap(),
+            "$adult_x"
         );
     }
 

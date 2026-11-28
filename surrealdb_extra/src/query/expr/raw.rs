@@ -4,7 +4,7 @@ use super::{Expr, IntoExpr};
 use crate::query::redacted::RedactedMap;
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::sealed::Sealed;
-use crate::query::{QueryError, Statement};
+use crate::query::{BuildOptions, Query, QueryError, Statement};
 use crate::types::{SurrealValue, Value};
 
 /// A SurrealQL fragment written by hand, with its own bound variables.
@@ -15,7 +15,8 @@ use crate::types::{SurrealValue, Value};
 /// anywhere an expression goes ([`IntoExpr`]) and is a [`Statement`] too.
 ///
 /// A bind name must match `[A-Za-z_][A-Za-z0-9_]*` and must not start with
-/// the reserved prefix `qb_`, which the generated variables use. One name
+/// the reserved prefix `qb_`, which the generated variables use, nor with
+/// the [`BuildOptions::prefix`] of the build. One name
 /// bound twice, on one `Raw` or on two fragments of one query, is bound
 /// once when the values are the same, number type included: `1` and `1.0`
 /// are two different values. `bind` itself never fails: an invalid
@@ -58,6 +59,33 @@ impl Raw {
     pub fn bind(mut self, name: impl Into<String>, value: impl SurrealValue) -> Self {
         self.bindings.push((name.into(), value.into_value()));
         self
+    }
+
+    /// The fragment on its own: its text and its bindings.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`QueryError::InvalidBindName`] or
+    /// [`QueryError::ReservedPrefix`] for a bind name, or
+    /// [`QueryError::ConflictingBinding`] for one name bound to two
+    /// different values.
+    pub fn build(self) -> Result<Query, QueryError> {
+        self.build_with(BuildOptions::new())
+    }
+
+    /// [`build`](Self::build) with [`BuildOptions`]. The bindings stay
+    /// variables under
+    /// [`inline_trusted_values`](BuildOptions::inline_trusted_values), and
+    /// a bind name that starts with the options' prefix is reserved.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`build`](Self::build) does, and with
+    /// [`QueryError::InvalidPrefix`] for an invalid prefix.
+    pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
+        let mut writer = SqlWriter::from_options(options)?;
+        self.render(&mut writer)?;
+        Ok(writer.finish())
     }
 
     /// Binds the variables, then writes the text. Fails on an invalid or

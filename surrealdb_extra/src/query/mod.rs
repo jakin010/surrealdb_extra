@@ -46,6 +46,12 @@
 //! as `<redacted>`, so they can be logged. An inlined value is part of the
 //! SQL text and does show: never inline a secret.
 //!
+//! Every builder, [`Expr`] and [`Raw`] also has `build_with`, which takes
+//! [`BuildOptions`]: a prefix for the generated variables, so fragments
+//! built on their own don't clash (`$adult_0` in place of `$qb_0`), or
+//! [`inline_trusted_values`](BuildOptions::inline_trusted_values), which
+//! writes every value into the text. Never use that with user input.
+//!
 //! # Good to know
 //!
 //! - **`NONE` and `NULL`:** `NONE` is no value (the field is absent),
@@ -56,7 +62,8 @@
 //!   several rows, builds; SurrealDB fails at run time.
 //! - **Chaining built queries:** every query built on its own numbers its
 //!   values from `$qb_0`, so two built queries chained on one SDK call bind
-//!   one value over the other. Put the builders in one [`Batch`] instead.
+//!   one value over the other. Put the builders in one [`Batch`] instead, or
+//!   give each its own [`BuildOptions::prefix`].
 //! - **Results:** in a [`Batch`], statement `n` (counting from 0) is result
 //!   `n` of the response; in a [`Transaction`], `BEGIN` takes a result, so
 //!   it is result `n + 1`. A `LET` takes a result slot like any statement.
@@ -64,6 +71,7 @@
 #![warn(missing_docs)]
 
 mod batch;
+mod build_options;
 mod clause;
 mod create;
 mod data_state;
@@ -83,6 +91,7 @@ mod transaction;
 mod update;
 
 pub use batch::Batch;
+pub use build_options::BuildOptions;
 pub use clause::{Group, IntoTargets, Order, Returning, Selection, TableRef, Target};
 pub use create::Create;
 pub use data_state::{Assign, Content, DataState, Document, NoData, Unset};

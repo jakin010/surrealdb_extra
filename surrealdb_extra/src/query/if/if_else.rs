@@ -3,7 +3,7 @@ use std::fmt;
 use crate::query::clause::Target;
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::sealed::Sealed;
-use crate::query::{Block, Expr, If, IntoExpr, Query, QueryError, Statement};
+use crate::query::{Block, BuildOptions, Expr, If, IntoExpr, Query, QueryError, Statement};
 
 /// An `IF` with its final `ELSE`: [`If::otherwise`] returns it, and it takes
 /// no more branches.
@@ -51,7 +51,18 @@ impl IfElse {
     /// The SurrealQL text and its variables, or the first input that is
     /// wrong.
     pub fn build(self) -> Result<Query, QueryError> {
-        let mut writer = SqlWriter::new();
+        self.build_with(BuildOptions::new())
+    }
+
+    /// [`build`](Self::build) with [`BuildOptions`]: a prefix for the
+    /// generated variables, or values written into the text.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`build`](Self::build) does, and with
+    /// [`QueryError::InvalidPrefix`] for an invalid prefix.
+    pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
+        let mut writer = SqlWriter::from_options(options)?;
         Sealed::render(&self, &mut writer)?;
         Ok(writer.finish())
     }

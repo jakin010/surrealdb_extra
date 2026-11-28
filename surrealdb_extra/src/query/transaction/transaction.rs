@@ -5,7 +5,7 @@ use super::OpenTransaction;
 use crate::query::sql_writer::SqlWriter;
 use crate::query::top_level_statement::BatchStatement;
 use crate::query::top_level_statement::sealed::Sealed;
-use crate::query::{Query, QueryError};
+use crate::query::{BuildOptions, Query, QueryError};
 
 /// A transaction ended by `COMMIT` or `CANCEL`: renders
 /// `BEGIN TRANSACTION; a; b; COMMIT TRANSACTION;`.
@@ -88,7 +88,18 @@ impl Transaction {
     /// The SurrealQL text and its variables, or the first input that is
     /// wrong.
     pub fn build(self) -> Result<Query, QueryError> {
-        let mut writer = SqlWriter::new();
+        self.build_with(BuildOptions::new())
+    }
+
+    /// [`build`](Self::build) with [`BuildOptions`]: a prefix for the
+    /// generated variables, or values written into the text.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`build`](Self::build) does, and with
+    /// [`QueryError::InvalidPrefix`] for an invalid prefix.
+    pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
+        let mut writer = SqlWriter::from_options(options)?;
         writer.push_str("BEGIN TRANSACTION; ");
         for statement in &self.statements {
             Sealed::render(&**statement, &mut writer)?;

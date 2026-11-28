@@ -3,7 +3,9 @@ use std::fmt;
 use crate::query::clause::{Explain, IndexHint, Target};
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::sealed::Sealed;
-use crate::query::{Expr, IntoExpr, IntoTargets, Query, QueryError, Returning, Statement};
+use crate::query::{
+    BuildOptions, Expr, IntoExpr, IntoTargets, Query, QueryError, Returning, Statement,
+};
 use crate::types::{Duration, ToSql};
 
 /// A `DELETE` statement.
@@ -143,7 +145,18 @@ impl Delete {
     /// The SurrealQL text and its variables, or the first input that is
     /// wrong.
     pub fn build(self) -> Result<Query, QueryError> {
-        let mut writer = SqlWriter::new();
+        self.build_with(BuildOptions::new())
+    }
+
+    /// [`build`](Self::build) with [`BuildOptions`]: a prefix for the
+    /// generated variables, or values written into the text.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`build`](Self::build) does, and with
+    /// [`QueryError::InvalidPrefix`] for an invalid prefix.
+    pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
+        let mut writer = SqlWriter::from_options(options)?;
         Sealed::render(&self, &mut writer)?;
         Ok(writer.finish())
     }

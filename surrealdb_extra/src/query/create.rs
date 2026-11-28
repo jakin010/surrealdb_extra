@@ -6,8 +6,8 @@ use crate::query::redacted::Redacted;
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::sealed::Sealed;
 use crate::query::{
-    Assign, Content, DataState, Expr, Field, IntoExpr, IntoTargets, NoData, Query, QueryError,
-    Returning, Statement, Target,
+    Assign, BuildOptions, Content, DataState, Expr, Field, IntoExpr, IntoTargets, NoData, Query,
+    QueryError, Returning, Statement, Target,
 };
 use crate::types::{Duration, SurrealValue, ToSql};
 
@@ -202,7 +202,18 @@ impl<D: DataState> Create<D> {
     /// Fails with a [`QueryError`] on an empty target list, an empty table
     /// name or field path, or an invalid expression in a clause.
     pub fn build(self) -> Result<Query, QueryError> {
-        let mut writer = SqlWriter::new();
+        self.build_with(BuildOptions::new())
+    }
+
+    /// [`build`](Self::build) with [`BuildOptions`]: a prefix for the
+    /// generated variables, or values written into the text.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`build`](Self::build) does, and with
+    /// [`QueryError::InvalidPrefix`] for an invalid prefix.
+    pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
+        let mut writer = SqlWriter::from_options(options)?;
         Sealed::render(&self, &mut writer)?;
         Ok(writer.finish())
     }

@@ -1,8 +1,8 @@
 use std::fmt;
 
-use crate::query::sql_writer::{GENERATED_PREFIX, SqlWriter};
+use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::sealed::Sealed;
-use crate::query::{Expr, IntoExpr, Query, QueryError, Statement};
+use crate::query::{BuildOptions, Expr, IntoExpr, Query, QueryError, Statement};
 use crate::types::{Kind, ToSql};
 
 /// The variables SurrealDB refuses to set: "'auth' is a protected variable".
@@ -51,7 +51,8 @@ impl Let {
     /// expression or a builder.
     ///
     /// `build` fails with [`QueryError::EmptyName`] for an empty name, with
-    /// [`QueryError::ReservedPrefix`] for a name starting with `qb_`, with
+    /// [`QueryError::ReservedPrefix`] for a name starting with `qb_` or the
+    /// [`BuildOptions::prefix`] of the build, with
     /// [`QueryError::ProtectedVariable`] for `access`, `auth`, `token` or
     /// `session`, and with [`QueryError::LetShadowsBinding`] when a raw
     /// fragment of the same query binds the name, anywhere in the query,
@@ -76,7 +77,18 @@ impl Let {
     /// The SurrealQL text and its variables, or the first input that is
     /// wrong.
     pub fn build(self) -> Result<Query, QueryError> {
-        let mut writer = SqlWriter::new();
+        self.build_with(BuildOptions::new())
+    }
+
+    /// [`build`](Self::build) with [`BuildOptions`]: a prefix for the
+    /// generated variables, or values written into the text.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`build`](Self::build) does, and with
+    /// [`QueryError::InvalidPrefix`] for an invalid prefix.
+    pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
+        let mut writer = SqlWriter::from_options(options)?;
         Sealed::render(&self, &mut writer)?;
         Ok(writer.finish())
     }
@@ -94,7 +106,7 @@ impl Let {
         Ok(self.build()?.db(db))
     }
 
-    fn check_name(&self) -> Result<(), QueryError> {
+    fn check_name(&self, writer: &SqlWriter) -> Result<(), QueryError> {
         if self.name.is_empty() {
             return Err(QueryError::EmptyName {
                 kind: "variable name",
@@ -102,12 +114,7 @@ impl Let {
                 clause: "let",
             });
         }
-        if self.name.starts_with(GENERATED_PREFIX) {
-            return Err(QueryError::ReservedPrefix {
-                name: self.name.clone(),
-                prefix: GENERATED_PREFIX.to_string(),
-            });
-        }
+        writer.check_reserved_prefix(&self.name)?;
         if PROTECTED_NAMES.contains(&self.name.as_str()) {
             return Err(QueryError::ProtectedVariable {
                 name: self.name.clone(),
@@ -123,7 +130,7 @@ impl Sealed for Let {
         reason = "only this crate implements or calls it; outside the crate the trait can't be named"
     )]
     fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
-        self.check_name()?;
+        self.check_name(writer)?;
         writer.push_str("LET ");
         writer.push_let_name(&self.name)?;
         if let Some(kind) = &self.kind {

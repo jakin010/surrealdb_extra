@@ -30,12 +30,14 @@ pub enum QueryError {
         clause: &'static str,
     },
     /// A user variable starts with a reserved prefix: `qb_`, the prefix of
-    /// generated variables.
+    /// generated variables, or the prefix that
+    /// [`BuildOptions::prefix`](crate::query::BuildOptions::prefix) set.
     #[non_exhaustive]
     ReservedPrefix {
         /// The variable name.
         name: String,
-        /// The reserved prefix the name starts with, such as `qb_`.
+        /// The reserved prefix the name starts with, with its trailing `_`,
+        /// such as `qb_`.
         prefix: String,
     },
     /// A bind name isn't an identifier: `[A-Za-z_][A-Za-z0-9_]*`.

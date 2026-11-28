@@ -5,8 +5,8 @@ use super::clause::{Assignment, Data, Explain, IndexHint};
 use super::sql_writer::SqlWriter;
 use super::statement::sealed::Sealed;
 use super::{
-    Assign, DataState, Document, Expr, Field, IntoExpr, IntoTargets, NoData, Query, QueryError,
-    Returning, Statement, Target, Unset,
+    Assign, BuildOptions, DataState, Document, Expr, Field, IntoExpr, IntoTargets, NoData, Query,
+    QueryError, Returning, Statement, Target, Unset,
 };
 use crate::types::{Duration, SurrealValue, ToSql};
 
@@ -291,7 +291,18 @@ impl<D: DataState> Update<D> {
     /// field path, an empty alias, an invalid function name, or a binding
     /// that clashes.
     pub fn build(self) -> Result<Query, QueryError> {
-        let mut writer = SqlWriter::new();
+        self.build_with(BuildOptions::new())
+    }
+
+    /// [`build`](Self::build) with [`BuildOptions`]: a prefix for the
+    /// generated variables, or values written into the text.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`build`](Self::build) does, and with
+    /// [`QueryError::InvalidPrefix`] for an invalid prefix.
+    pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
+        let mut writer = SqlWriter::from_options(options)?;
         self.render(&mut writer)?;
         Ok(writer.finish())
     }

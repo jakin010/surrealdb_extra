@@ -7,7 +7,8 @@ use crate::query::redacted::Redacted;
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::sealed::Sealed;
 use crate::query::{
-    Expr, Field, Group, IntoExpr, Order, Query, QueryError, Selection, Statement, Target,
+    BuildOptions, Expr, Field, Group, IntoExpr, Order, Query, QueryError, Selection, Statement,
+    Target,
 };
 use crate::types::{Datetime, Duration, ToSql};
 
@@ -296,7 +297,18 @@ impl Select {
     /// A [`QueryError`] when a list clause is empty, or a name, alias or
     /// function name in a clause is invalid.
     pub fn build(self) -> Result<Query, QueryError> {
-        let mut writer = SqlWriter::new();
+        self.build_with(BuildOptions::new())
+    }
+
+    /// [`build`](Self::build) with [`BuildOptions`]: a prefix for the
+    /// generated variables, or values written into the text.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`build`](Self::build) does, and with
+    /// [`QueryError::InvalidPrefix`] for an invalid prefix.
+    pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
+        let mut writer = SqlWriter::from_options(options)?;
         Sealed::render(&self, &mut writer)?;
         Ok(writer.finish())
     }

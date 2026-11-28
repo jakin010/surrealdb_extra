@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use super::{Query, QueryError};
-use crate::types::{SurrealValue, ToSql, Value, Variables};
+use super::{BuildOptions, Query, QueryError};
+use crate::types::{Object, SurrealValue, ToSql, Value, Variables};
 
 /// The prefix of the variables the writer generates for bound values.
 pub(crate) const GENERATED_PREFIX: &str = "qb_";
@@ -17,16 +17,52 @@ pub(crate) struct SqlWriter {
     next_generated: usize,
     /// The names a `LET` has set, which no raw fragment may bind.
     let_names: BTreeSet<String>,
+    /// `qb_`, or the prefix the options set, with its trailing `_`.
+    generated_prefix: String,
+    inline_values: bool,
 }
 
 impl SqlWriter {
+    /// A writer for `options`, or [`QueryError::InvalidPrefix`] for an
+    /// invalid prefix.
+    pub(crate) fn from_options(options: BuildOptions) -> Result<Self, QueryError> {
+        let inline_values = options.inlines_values();
+        let generated_prefix = options.generated_prefix()?;
+        Ok(Self {
+            sql: String::new(),
+            variables: Variables::new(),
+            next_generated: 0,
+            let_names: BTreeSet::new(),
+            generated_prefix,
+            inline_values,
+        })
+    }
+
+    /// A writer with the default options, for the unit tests.
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self {
             sql: String::new(),
             variables: Variables::new(),
             next_generated: 0,
             let_names: BTreeSet::new(),
+            generated_prefix: GENERATED_PREFIX.to_string(),
+            inline_values: false,
         }
+    }
+
+    /// Fails with [`QueryError::ReservedPrefix`] when a user-chosen
+    /// variable name starts with `qb_` or with the options' prefix.
+    pub(crate) fn check_reserved_prefix(&self, name: &str) -> Result<(), QueryError> {
+        for prefix in [GENERATED_PREFIX, self.generated_prefix.as_str()] {
+            if name.starts_with(prefix) {
+                return Err(QueryError::ReservedPrefix {
+                    name: name.to_string(),
+                    prefix: prefix.to_string(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Writes SurrealQL text as it is: keywords, operators, punctuation.
@@ -60,7 +96,7 @@ impl SqlWriter {
     /// Writes `$name` for a `LET` and remembers the name. A raw fragment
     /// of the same query that binds it, before or after, makes the query
     /// ambiguous: the binding and the `LET` both set it. The caller rejects
-    /// `qb_` names first, so every user-named variable is a raw binding.
+    /// reserved names first, so every user-named variable is a raw binding.
     pub(crate) fn push_let_name(&mut self, name: &str) -> Result<(), QueryError> {
         if self.variables.get(name).is_some() {
             return Err(QueryError::LetShadowsBinding {
@@ -72,13 +108,76 @@ impl SqlWriter {
         Ok(())
     }
 
-    /// Binds a value as the next generated variable and writes `$qb_<n>`.
+    /// Binds a value as the next generated variable and writes `$qb_<n>`,
+    /// or writes the value itself when the options inline values.
     pub(crate) fn push_value(&mut self, value: impl SurrealValue) {
-        let name = format!("{GENERATED_PREFIX}{}", self.next_generated);
+        if self.inline_values {
+            self.push_inlined(&value.into_value());
+            return;
+        }
+        let name = format!("{}{}", self.generated_prefix, self.next_generated);
         self.next_generated += 1;
         self.sql.push('$');
         self.sql.push_str(&name);
         self.variables.insert(name, value);
+    }
+
+    /// Writes a value's `ToSql` form, but a table, which SurrealDB reads
+    /// bare as a field, as `type::table('name')`, also inside an array or
+    /// an object.
+    fn push_inlined(&mut self, value: &Value) {
+        match value {
+            Value::Table(table) => {
+                self.sql.push_str("type::table(");
+                self.sql
+                    .push_str(&Value::String(table.as_str().to_string()).to_sql());
+                self.sql.push(')');
+            }
+            Value::Array(array) if array.iter().any(Self::holds_table) => {
+                self.sql.push('[');
+                for (position, element) in array.iter().enumerate() {
+                    if position > 0 {
+                        self.sql.push_str(", ");
+                    }
+                    self.push_inlined(element);
+                }
+                self.sql.push(']');
+            }
+            Value::Object(object) if object.values().any(Self::holds_table) => {
+                self.sql.push_str("{ ");
+                for (position, (key, element)) in object.iter().enumerate() {
+                    if position > 0 {
+                        self.sql.push_str(", ");
+                    }
+                    self.sql.push_str(&Self::object_key_sql(key));
+                    self.sql.push_str(": ");
+                    self.push_inlined(element);
+                }
+                self.sql.push_str(" }");
+            }
+            value => self.sql.push_str(&value.to_sql()),
+        }
+    }
+
+    fn holds_table(value: &Value) -> bool {
+        match value {
+            Value::Table(_) => true,
+            Value::Array(array) => array.iter().any(Self::holds_table),
+            Value::Object(object) => object.values().any(Self::holds_table),
+            _ => false,
+        }
+    }
+
+    /// An object key as `Object`'s `ToSql` escapes it, which
+    /// `surrealdb-types` doesn't export on its own: the text between
+    /// `{ ` and `: NONE }` of a one-key object.
+    fn object_key_sql(key: &str) -> String {
+        let mut object = Object::new();
+        object.insert(key.to_string(), Value::None);
+        let sql = object.to_sql();
+        sql.strip_prefix("{ ")
+            .and_then(|rest| rest.strip_suffix(": NONE }"))
+            .map_or_else(|| sql.clone(), str::to_string)
     }
 
     /// Binds a value under a name the user chose, without writing text: the
@@ -90,12 +189,7 @@ impl SqlWriter {
                 name: name.to_string(),
             });
         }
-        if name.starts_with(GENERATED_PREFIX) {
-            return Err(QueryError::ReservedPrefix {
-                name: name.to_string(),
-                prefix: GENERATED_PREFIX.to_string(),
-            });
-        }
+        self.check_reserved_prefix(name)?;
         if self.let_names.contains(name) {
             return Err(QueryError::LetShadowsBinding {
                 name: name.to_string(),
@@ -699,6 +793,119 @@ mod tests {
             writer.bind(valid, 1_i64).unwrap();
         }
         assert_eq!(writer.finish().variables().len(), 5);
+    }
+
+    fn writer(options: BuildOptions) -> SqlWriter {
+        SqlWriter::from_options(options).unwrap()
+    }
+
+    #[test]
+    fn a_prefix_names_the_generated_variables() {
+        let mut writer = writer(BuildOptions::new().prefix("adult"));
+        writer.push_value(1_i64);
+        writer.push_str(" ");
+        writer.push_value(2_i64);
+        let query = writer.finish();
+        assert_eq!(query.sql(), "$adult_0 $adult_1");
+        let names: Vec<&String> = query.variables().iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["adult_0", "adult_1"]);
+    }
+
+    #[test]
+    fn an_invalid_prefix_gives_no_writer() {
+        assert!(matches!(
+            SqlWriter::from_options(BuildOptions::new().prefix("1a")),
+            Err(QueryError::InvalidPrefix { prefix }) if prefix == "1a"
+        ));
+    }
+
+    #[test]
+    fn names_with_qb_or_the_set_prefix_are_reserved() {
+        let writer = writer(BuildOptions::new().prefix("adult"));
+        for (name, prefix) in [("adult_", "adult_"), ("adult_x", "adult_"), ("qb_x", "qb_")] {
+            assert_eq!(
+                writer.check_reserved_prefix(name).unwrap_err(),
+                QueryError::ReservedPrefix {
+                    name: name.to_string(),
+                    prefix: prefix.to_string(),
+                }
+            );
+        }
+        for name in ["adult", "adultx", "Adult_x", "x_adult_", "qb"] {
+            writer.check_reserved_prefix(name).unwrap();
+        }
+        let default = writer_default();
+        default.check_reserved_prefix("adult_x").unwrap();
+        assert!(default.check_reserved_prefix("qb_0").is_err());
+    }
+
+    fn writer_default() -> SqlWriter {
+        writer(BuildOptions::new())
+    }
+
+    #[test]
+    fn a_raw_bind_name_with_the_set_prefix_is_reserved() {
+        let mut writer = writer(BuildOptions::new().prefix("adult"));
+        assert!(matches!(
+            writer.bind("adult_x", 1_i64),
+            Err(QueryError::ReservedPrefix { prefix, .. }) if prefix == "adult_"
+        ));
+        writer.bind("x", 1_i64).unwrap();
+    }
+
+    #[test]
+    fn inlined_values_are_written_as_their_sql_text_without_variables() {
+        let mut writer = writer(BuildOptions::new().inline_trusted_values());
+        writer.push_value(18_i64);
+        writer.push_str(" ");
+        writer.push_value("it's".to_string());
+        writer.push_str(" ");
+        writer.push_value(vec![1_i64, 2]);
+        writer.bind("k", 1_i64).unwrap();
+        let query = writer.finish();
+        assert_eq!(query.sql(), "18 \"it's\" [1, 2]");
+        let names: Vec<&String> = query.variables().iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["k"]);
+    }
+
+    #[test]
+    fn an_inlined_table_is_written_through_type_table_at_any_depth() {
+        use crate::types::Table;
+
+        let mut object = Object::new();
+        object.insert("t", Table::from("person"));
+        object.insert("odd key", 1_i64);
+        object.insert("value", vec![Table::from("a`b")]);
+        let cases: [(Value, &str); 4] = [
+            (Table::from("person").into_value(), "type::table('person')"),
+            (Table::from("it's").into_value(), "type::table(\"it's\")"),
+            (
+                Value::Array(vec![Table::from("person").into_value(), 1_i64.into_value()].into()),
+                "[type::table('person'), 1]",
+            ),
+            (
+                Value::Object(object),
+                "{ \"odd key\": 1, t: type::table('person'), value: [type::table('a`b')] }",
+            ),
+        ];
+        for (value, expected) in cases {
+            let mut writer = writer(BuildOptions::new().inline_trusted_values());
+            writer.push_value(value);
+            assert_eq!(writer.finish().sql(), expected);
+        }
+    }
+
+    #[test]
+    fn an_object_key_is_escaped_as_object_escapes_it() {
+        for (key, expected) in [
+            ("a", "a"),
+            ("odd key", "\"odd key\""),
+            ("a`b", "\"a`b\""),
+            ("it's \"x\"", "\"it's \\\"x\\\"\""),
+            ("", "\"\""),
+        ] {
+            assert_eq!(SqlWriter::object_key_sql(key), expected, "key {key:?}");
+        }
     }
 
     #[test]

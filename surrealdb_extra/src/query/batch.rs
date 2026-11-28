@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::query::sql_writer::SqlWriter;
 use crate::query::top_level_statement::BatchStatement;
 use crate::query::top_level_statement::sealed::Sealed;
-use crate::query::{Query, QueryError, TopLevelStatement};
+use crate::query::{BuildOptions, Query, QueryError, TopLevelStatement};
 
 /// Several statements sent as one query, without a transaction: renders
 /// each statement followed by `;`, joined by one space.
@@ -76,10 +76,21 @@ impl Batch {
     /// or [`QueryError::LetShadowsBinding`] when a `LET` sets a name that a
     /// raw fragment of any statement binds.
     pub fn build(self) -> Result<Query, QueryError> {
+        self.build_with(BuildOptions::new())
+    }
+
+    /// [`build`](Self::build) with [`BuildOptions`]: a prefix for the
+    /// generated variables, or values written into the text.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`build`](Self::build) does, and with
+    /// [`QueryError::InvalidPrefix`] for an invalid prefix.
+    pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
         if self.statements.is_empty() {
             return Err(QueryError::EmptyBatch);
         }
-        let mut writer = SqlWriter::new();
+        let mut writer = SqlWriter::from_options(options)?;
         for (position, statement) in self.statements.iter().enumerate() {
             if position > 0 {
                 writer.push_str(" ");

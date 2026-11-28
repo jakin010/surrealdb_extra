@@ -5,9 +5,9 @@ use std::sync::Arc;
 use super::operator::Operator;
 use super::{Field, IntoExpr, Raw};
 use crate::query::redacted::Redacted;
-use crate::query::sql_writer::{GENERATED_PREFIX, SqlWriter, is_identifier};
+use crate::query::sql_writer::{SqlWriter, is_identifier};
 use crate::query::statement::sealed::Sealed;
-use crate::query::{QueryError, Statement};
+use crate::query::{BuildOptions, Query, QueryError, Statement};
 use crate::types::{SurrealValue, Table, ToSql, Value};
 
 /// A SurrealQL expression: a field, a value, a parameter, a function call,
@@ -126,7 +126,8 @@ impl Expr {
     ///
     /// An empty name makes `build` fail with [`QueryError::EmptyName`], and
     /// a name that starts with `qb_`, the prefix of the generated variables,
-    /// with [`QueryError::ReservedPrefix`].
+    /// or with the [`BuildOptions::prefix`] of the build, with
+    /// [`QueryError::ReservedPrefix`].
     pub fn param(name: impl Into<String>) -> Self {
         Self::from_node(Node::Param(name.into()))
     }
@@ -362,6 +363,42 @@ impl Expr {
         builder.into_expr()
     }
 
+    /// The expression as a value on its own, such as a condition to put in
+    /// a hand-written query: `age >= $qb_0`. A leading `$name =` gets no
+    /// parentheses, as it would as a statement.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the [`QueryError`] of the first input that is wrong: an
+    /// empty field or parameter name, an invalid function name, or a raw
+    /// binding that clashes.
+    pub fn build(self) -> Result<Query, QueryError> {
+        self.build_with(BuildOptions::new())
+    }
+
+    /// [`build`](Self::build) with [`BuildOptions`]: a prefix for the
+    /// generated variables, or values written into the text.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::{BuildOptions, Expr};
+    ///
+    /// let fragment = Expr::field("age")
+    ///     .gte(18)
+    ///     .build_with(BuildOptions::new().prefix("adult"))?;
+    /// assert_eq!(fragment.sql(), "age >= $adult_0");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`build`](Self::build) does, and with
+    /// [`QueryError::InvalidPrefix`] for an invalid prefix.
+    pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
+        let mut writer = SqlWriter::from_options(options)?;
+        self.render(&mut writer, "expression")?;
+        Ok(writer.finish())
+    }
+
     /// A nested statement, rendered in parentheses on the same writer, so
     /// its values number on from the outer query's.
     pub(crate) fn from_statement(
@@ -388,12 +425,7 @@ impl Expr {
                         clause,
                     });
                 }
-                if name.starts_with(GENERATED_PREFIX) {
-                    return Err(QueryError::ReservedPrefix {
-                        name: name.clone(),
-                        prefix: GENERATED_PREFIX.to_string(),
-                    });
-                }
+                writer.check_reserved_prefix(name)?;
                 writer.push_parameter_name(name);
             }
             Node::None => writer.push_str("NONE"),
