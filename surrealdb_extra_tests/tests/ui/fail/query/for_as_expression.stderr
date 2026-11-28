@@ -47,3 +47,28 @@ note: required by a bound in `Expr::eq`
   |
   |     pub fn eq(self, other: impl IntoExpr) -> Self {
   |                                 ^^^^^^^^ required by this bound in `Expr::eq`
+
+error[E0277]: the trait bound `surrealdb_extra::query::Continue: IntoExpr` is not satisfied
+ --> tests/ui/fail/query/for_as_expression.rs:6:33
+  |
+6 |     let _ = Expr::param("x").eq(Continue);
+  |                              -- ^^^^^^^^ the trait `SurrealValue` is not implemented for `surrealdb_extra::query::Continue`
+  |                              |
+  |                              required by a bound introduced by this call
+  |
+  = help: the following other types implement trait `SurrealValue`:
+            &str
+            ()
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
+            (A, B, C, D, E, F, G)
+          and $N others
+  = note: required for `surrealdb_extra::query::Continue` to implement `IntoExpr`
+note: required by a bound in `Expr::eq`
+ --> $WORKSPACE/surrealdb_extra/src/query/expr/expr.rs
+  |
+  |     pub fn eq(self, other: impl IntoExpr) -> Self {
+  |                                 ^^^^^^^^ required by this bound in `Expr::eq`
