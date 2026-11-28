@@ -3,11 +3,13 @@ use std::time::Duration;
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb_extra::query::{
-    BuildOptions, Create, DataState, Expr, Query, Raw, Relate, Returning, Select, Selection,
+    BuildOptions, Create, DataState, Expr, Raw, Relate, Returning, Select, Selection,
 };
 use surrealdb_extra::types::{Datetime, RecordId, SurrealValue, Table, Value, object};
 
-use crate::embedded_db::{TestError, TestResult, assert_variables, fresh, run, select_value};
+use crate::embedded_db::{
+    TestError, TestResult, assert_variables, fetch, fetch_with, fresh, run, select_value,
+};
 
 fn person(key: i64) -> RecordId {
     RecordId::new("person", key)
@@ -24,22 +26,6 @@ async fn seeded() -> Result<Surreal<Db>, TestError> {
         .await?
         .check()?;
     Ok(db)
-}
-
-async fn execute(db: &Surreal<Db>, query: Query) -> Result<Value, TestError> {
-    execute_with(db, query, Vec::new()).await
-}
-
-/// Runs the query with its variables and these extra parameters.
-async fn execute_with(
-    db: &Surreal<Db>, query: Query, parameters: Vec<(&'static str, Value)>,
-) -> Result<Value, TestError> {
-    let (sql, variables) = query.into_parts();
-    let mut request = db.query(sql).bind(variables);
-    for parameter in parameters {
-        request = request.bind(parameter);
-    }
-    Ok(request.await?.check()?.take(0)?)
 }
 
 /// The `[in, out]` of every edge in `table`, sorted.
@@ -73,7 +59,7 @@ fn the_first_section_six_example_renders_exactly_and_relates_the_records() {
                 now.into_value(),
             ],
         );
-        let rows: Vec<Value> = Vec::from_value(execute(&db, query).await?)?;
+        let rows: Vec<Value> = Vec::from_value(fetch::<Value>(&db, query).await?)?;
         assert_eq!(rows.len(), 1);
         let Value::Object(edge) = &rows[0] else {
             return Err(format!("RETURN AFTER gave {rows:?}").into());
@@ -100,7 +86,7 @@ fn the_second_section_six_example_renders_a_path_and_a_subquery_end() {
         );
         assert_variables(&query, &[]);
         let user = object! { id: person(2) }.into_value();
-        execute_with(&db, query, vec![("user", user)]).await?;
+        fetch_with::<Value>(&db, query, vec![("user", user)]).await?;
         assert_eq!(edges(&db, "likes").await?, [pair(person(2), article(1))]);
         Ok(())
     });
@@ -129,8 +115,8 @@ fn the_third_section_six_example_updates_the_edge_with_the_same_id() {
                 object! { weight: 1_i64 }.into_value(),
             ],
         );
-        execute(&db, query).await?;
-        execute(&db, relate(2).build()?).await?;
+        fetch::<Value>(&db, query).await?;
+        fetch::<Value>(&db, relate(2).build()?).await?;
         let weights: Vec<i64> = select_value(&db, "SELECT VALUE weight FROM likes").await?;
         assert_eq!(weights, [2]);
         let ids: Vec<RecordId> = select_value(&db, "SELECT VALUE id FROM likes").await?;
@@ -146,14 +132,14 @@ fn bare_ends_run_and_an_array_relates_each_element() {
         let query =
             Relate::new(vec![person(1), person(2)], "likes", Expr::param("target")).build()?;
         assert_eq!(query.sql(), "RELATE $qb_0->likes->$target");
-        execute_with(&db, query, vec![("target", person(3).into_value())]).await?;
+        fetch_with::<Value>(&db, query, vec![("target", person(3).into_value())]).await?;
         let nested = Select::value(Expr::field("id")).from(person(1));
         let query = Relate::new(nested, "follows", person(2)).build()?;
         assert_eq!(
             query.sql(),
             "RELATE (SELECT VALUE id FROM $qb_0)->follows->$qb_1"
         );
-        execute(&db, query).await?;
+        fetch::<Value>(&db, query).await?;
         assert_eq!(
             edges(&db, "likes").await?,
             [pair(person(1), person(3)), pair(person(2), person(3))]
@@ -173,16 +159,16 @@ fn grouped_ends_run_as_surrealdb_reads_them() {
             query.sql(),
             "RELATE ($missing OR $fallback)->likes->(person:2)"
         );
-        execute_with(&db, query, vec![("fallback", person(1).into_value())]).await?;
+        fetch_with::<Value>(&db, query, vec![("fallback", person(1).into_value())]).await?;
 
         let query = Relate::new(Expr::inline(person(3)), "likes", person(2)).build()?;
         assert_eq!(query.sql(), "RELATE (person:3)->likes->$qb_0");
-        execute(&db, query).await?;
+        fetch::<Value>(&db, query).await?;
 
         let query = Relate::new(person(2), "likes", vec![person(1)])
             .build_with(BuildOptions::new().inline_trusted_values())?;
         assert_eq!(query.sql(), "RELATE (person:2)->likes->([person:1])");
-        execute(&db, query).await?;
+        fetch::<Value>(&db, query).await?;
 
         assert_eq!(
             edges(&db, "likes").await?,
@@ -202,17 +188,17 @@ fn a_field_or_a_none_end_renders_grouped_and_fails_at_run_time() {
         let db = seeded().await?;
         let query = Relate::new(Expr::field("id"), "likes", person(2)).build()?;
         assert_eq!(query.sql(), "RELATE (id)->likes->$qb_0");
-        let error = execute(&db, query).await.unwrap_err().to_string();
+        let error = fetch::<Value>(&db, query).await.unwrap_err().to_string();
         assert!(error.contains("'in' is: NONE"), "{error}");
 
         let query = Relate::new(person(1), "likes", Expr::none()).build()?;
         assert_eq!(query.sql(), "RELATE $qb_0->likes->(NONE)");
-        let error = execute(&db, query).await.unwrap_err().to_string();
+        let error = fetch::<Value>(&db, query).await.unwrap_err().to_string();
         assert!(error.contains("Cannot execute RELATE statement"), "{error}");
 
         let query = Relate::new(Expr::null(), "likes", person(2)).build()?;
         assert_eq!(query.sql(), "RELATE (NULL)->likes->$qb_0");
-        let error = execute(&db, query).await.unwrap_err().to_string();
+        let error = fetch::<Value>(&db, query).await.unwrap_err().to_string();
         assert!(error.contains("'in' is: NULL"), "{error}");
         let error = edges(&db, "likes").await.unwrap_err().to_string();
         assert!(error.contains("does not exist"), "{error}");
@@ -242,19 +228,19 @@ fn each_edge_form_renders_and_runs() {
         let db = seeded().await?;
         let query = Relate::new(person(1), "likes", person(2)).build()?;
         assert_eq!(query.sql(), "RELATE $qb_0->likes->$qb_1");
-        execute(&db, query).await?;
+        fetch::<Value>(&db, query).await?;
 
         let query = Relate::new(person(1), "user-likes", person(2)).build()?;
         assert_eq!(query.sql(), "RELATE $qb_0->`user-likes`->$qb_1");
-        execute(&db, query).await?;
+        fetch::<Value>(&db, query).await?;
 
         let query = Relate::new(person(1), RecordId::new("likes", 9), person(3)).build()?;
         assert_eq!(query.sql(), "RELATE $qb_0->$qb_1->$qb_2");
-        execute(&db, query).await?;
+        fetch::<Value>(&db, query).await?;
 
         let query = Relate::new(person(2), Expr::param("edge"), person(3)).build()?;
         assert_eq!(query.sql(), "RELATE $qb_0->$edge->$qb_1");
-        execute_with(
+        fetch_with::<Value>(
             &db,
             query,
             vec![("edge", Table::from("likes").into_value())],
@@ -264,7 +250,7 @@ fn each_edge_form_renders_and_runs() {
         let table = Expr::function("type::table", [Expr::value("likes")]);
         let query = Relate::new(person(3), table, person(1)).build()?;
         assert_eq!(query.sql(), "RELATE $qb_0->(type::table($qb_1))->$qb_2");
-        execute(&db, query).await?;
+        fetch::<Value>(&db, query).await?;
 
         assert_eq!(
             edges(&db, "likes").await?,
@@ -294,7 +280,7 @@ fn an_edge_parameter_holding_a_string_fails_at_run_time() {
     run(async {
         let db = seeded().await?;
         let query = Relate::new(person(1), Expr::param("edge"), person(2)).build()?;
-        let error = execute_with(&db, query, vec![("edge", "likes".into_value())])
+        let error = fetch_with::<Value>(&db, query, vec![("edge", "likes".into_value())])
             .await
             .unwrap_err()
             .to_string();
@@ -328,7 +314,7 @@ fn every_clause_renders_in_grammar_order_and_runs() {
             "RELATE ONLY OR UPDATE $qb_0->$qb_1->$qb_2 SET weight = $qb_3, tags += $qb_4, \
              tags +?= $qb_5, score -= $qb_6 RETURN AFTER TIMEOUT 2s"
         );
-        let Value::Object(edge) = execute(&db, query).await? else {
+        let Value::Object(edge) = fetch::<Value>(&db, query).await? else {
             return Err("RELATE ONLY gave no single edge".into());
         };
         assert_eq!(edge.get("weight"), Some(&1_i64.into_value()));
@@ -346,7 +332,7 @@ fn only_with_an_array_end_fails_at_run_time() {
             .only()
             .build()?;
         assert_eq!(query.sql(), "RELATE ONLY $qb_0->likes->$qb_1");
-        let error = execute(&db, query).await.unwrap_err().to_string();
+        let error = fetch::<Value>(&db, query).await.unwrap_err().to_string();
         assert!(error.contains("ONLY"), "{error}");
         Ok(())
     });
@@ -364,7 +350,7 @@ fn content_sets_the_edge_fields() {
             query.sql(),
             "RELATE $qb_0->likes->$qb_1 CONTENT $qb_2 RETURN VALUE weight"
         );
-        assert_eq!(execute(&db, query).await?, vec![3_i64].into_value());
+        assert_eq!(fetch::<Value>(&db, query).await?, vec![3_i64].into_value());
         Ok(())
     });
 }
@@ -373,7 +359,7 @@ async fn returned<D: DataState>(
     db: &Surreal<Db>, relate: Relate<D>, returning: Returning,
 ) -> Result<Vec<Value>, TestError> {
     Ok(Vec::from_value(
-        execute(db, relate.returning(returning).build()?).await?,
+        fetch::<Value>(db, relate.returning(returning).build()?).await?,
     )?)
 }
 
@@ -423,7 +409,7 @@ fn a_tiny_timeout_stops_the_statement() {
             .timeout(Duration::from_nanos(1))
             .build()?;
         assert_eq!(query.sql(), "RELATE $qb_0->likes->$qb_1 TIMEOUT 1ns");
-        let error = execute(&db, query).await.unwrap_err().to_string();
+        let error = fetch::<Value>(&db, query).await.unwrap_err().to_string();
         assert!(error.contains("timeout"), "{error}");
         Ok(())
     });
@@ -456,7 +442,10 @@ fn a_nested_relate_renders_in_parentheses_numbers_on_and_runs() -> TestResult {
     );
     run(async move {
         let db = seeded().await?;
-        assert_eq!(execute(&db, query).await?, vec![vec![5_i64]].into_value());
+        assert_eq!(
+            fetch::<Value>(&db, query).await?,
+            vec![vec![5_i64]].into_value()
+        );
         assert_eq!(edges(&db, "likes").await?, [pair(person(1), person(2))]);
         Ok(())
     });

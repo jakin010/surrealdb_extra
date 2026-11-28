@@ -3,12 +3,14 @@ use std::time::Duration;
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb_extra::query::{
-    BuildOptions, Expr, Field, Insert, InsertInto, Query, QueryError, Returning, Select, Selection,
+    BuildOptions, Expr, Field, Insert, InsertInto, QueryError, Returning, Select, Selection,
     TableRef,
 };
-use surrealdb_extra::types::{Array, Datetime, RecordId, SurrealValue, Value, object};
+use surrealdb_extra::types::{Array, Datetime, RecordId, SurrealValue, Table, Value, object};
 
-use crate::embedded_db::{TestError, assert_variables, fetch, fresh, ids_of, run, select_value};
+use crate::embedded_db::{
+    TestError, assert_variables, count, fetch, fetch_with, fresh, ids_of, record, run, select_value,
+};
 
 fn person(key: i64) -> RecordId {
     RecordId::new("person", key)
@@ -21,28 +23,6 @@ async fn seeded() -> Result<Surreal<Db>, TestError> {
         .await?
         .check()?;
     Ok(db)
-}
-
-async fn record(db: &Surreal<Db>, table: &str, key: i64) -> Result<Value, TestError> {
-    select_value(db, &format!("SELECT * OMIT id FROM ONLY {table}:{key}")).await
-}
-
-async fn count(db: &Surreal<Db>, table: &str) -> Result<i64, TestError> {
-    select_value(db, &format!("count(SELECT * FROM {table})")).await
-}
-
-/// Runs `prelude` and the insert as one query, binding `extra` too, and
-/// gives back the insert's result.
-async fn fetch_after(
-    db: &Surreal<Db>, prelude: &str, query: Query, extra: Option<(&'static str, Value)>,
-) -> Result<Vec<Value>, TestError> {
-    let (sql, variables) = query.into_parts();
-    let mut request = db.query(format!("{prelude}{sql}")).bind(variables);
-    if let Some(extra) = extra {
-        request = request.bind(extra);
-    }
-    let statements = usize::from(!prelude.is_empty());
-    Ok(request.await?.check()?.take(statements)?)
 }
 
 #[test]
@@ -81,18 +61,18 @@ fn the_first_section_6_example_inserts_then_updates_through_input() {
             vec![person(1).into_value(), person(2).into_value()]
         );
         assert_eq!(
-            record(&db, "person", 1).await?,
+            record(&db, person(1)).await?,
             object! { name: "Tobie" }.into_value()
         );
 
         let db = seeded().await?;
         let _: Vec<Value> = fetch(&db, insert.build()?).await?;
         assert_eq!(
-            record(&db, "person", 1).await?,
+            record(&db, person(1)).await?,
             object! { name: "Tobie", visits: 2 }.into_value()
         );
         assert_eq!(
-            record(&db, "person", 2).await?,
+            record(&db, person(2)).await?,
             object! { name: "Jaime" }.into_value()
         );
         Ok(())
@@ -125,7 +105,7 @@ fn the_second_section_6_example_skips_the_existing_id() {
         let inserted: Vec<Value> = fetch(&db, query).await?;
         assert_eq!(ids_of(inserted), vec![person(2).into_value()]);
         assert_eq!(
-            record(&db, "person", 1).await?,
+            record(&db, person(1)).await?,
             object! { name: "old", visits: 1 }.into_value()
         );
         Ok(())
@@ -163,7 +143,7 @@ fn the_later_of_ignore_and_on_duplicate_wins_on_the_database() {
         let rows: Vec<Value> = fetch(&db, query).await?;
         assert!(rows.is_empty());
         assert_eq!(
-            record(&db, "person", 1).await?,
+            record(&db, person(1)).await?,
             object! { name: "old", visits: 1 }.into_value()
         );
 
@@ -176,7 +156,7 @@ fn the_later_of_ignore_and_on_duplicate_wins_on_the_database() {
         let db = seeded().await?;
         let _: Vec<Value> = fetch(&db, query).await?;
         assert_eq!(
-            record(&db, "person", 1).await?,
+            record(&db, person(1)).await?,
             object! { name: "dup", visits: 1 }.into_value()
         );
         Ok(())
@@ -267,7 +247,7 @@ fn without_into_rows_go_to_the_table_of_their_id() {
         let db = fresh().await?;
         let _: Vec<Value> = fetch(&db, query).await?;
         assert_eq!(
-            record(&db, "person", 1).await?,
+            record(&db, person(1)).await?,
             object! { name: "a" }.into_value()
         );
         Ok(())
@@ -300,7 +280,7 @@ fn into_a_parameter_takes_a_string_or_a_type_table() {
             .build()?;
         assert_eq!(query.sql(), "INSERT INTO $table $qb_0");
         let db = fresh().await?;
-        let rows = fetch_after(&db, "", query, Some(("table", "person".into_value()))).await?;
+        let rows = fetch_with(&db, query, vec![("table", "person".into_value())]).await?;
         assert_eq!(ids_of(rows), vec![person(1).into_value()]);
 
         let query = Insert::into(TableRef::param("t"))
@@ -312,10 +292,10 @@ fn into_a_parameter_takes_a_string_or_a_type_table() {
             "INSERT INTO $t $qb_0 ON DUPLICATE KEY UPDATE visits += $qb_1"
         );
         let db = seeded().await?;
-        let rows = fetch_after(&db, "LET $t = type::table('person'); ", query, None).await?;
+        let rows = fetch_with(&db, query, vec![("t", Table::from("person").into_value())]).await?;
         assert_eq!(ids_of(rows), vec![person(1).into_value()]);
         assert_eq!(
-            record(&db, "person", 1).await?,
+            record(&db, person(1)).await?,
             object! { name: "old", visits: 2 }.into_value()
         );
         Ok(())
@@ -345,7 +325,7 @@ fn the_value_form_takes_an_object_an_array_a_parameter_and_a_subquery() {
             .build()?;
         assert_eq!(query.sql(), "INSERT INTO person $people");
         let people = vec![object! { id: 4 }].into_value();
-        let rows = fetch_after(&db, "", query, Some(("people", people))).await?;
+        let rows = fetch_with(&db, query, vec![("people", people)]).await?;
         assert_eq!(ids_of(rows), vec![person(4).into_value()]);
 
         let query = Insert::into("archive")
@@ -471,7 +451,7 @@ fn inlined_values_run() {
         let db = fresh().await?;
         let _: Vec<Value> = fetch(&db, query).await?;
         assert_eq!(
-            record(&db, "person", 1).await?,
+            record(&db, person(1)).await?,
             object! { name: "it's" }.into_value()
         );
         Ok(())

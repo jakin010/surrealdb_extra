@@ -2,21 +2,10 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb::types::{RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
-    Batch, Block, Create, Expr, Field, If, Let, Query, QueryError, Return, Select,
+    Batch, Block, Create, Expr, Field, If, Let, QueryError, Return, Select,
 };
 
-use crate::embedded_db::{TestError, fetch, fresh, run};
-
-/// Each of the query's results, in order; `count` is how many it has.
-async fn results(db: &Surreal<Db>, query: Query, count: usize) -> Result<Vec<Value>, TestError> {
-    let (sql, variables) = query.into_parts();
-    let mut response = db.query(sql).bind(variables).await?.check()?;
-    let mut values = Vec::with_capacity(count);
-    for index in 0..count {
-        values.push(response.take::<Value>(index)?);
-    }
-    Ok(values)
-}
+use crate::embedded_db::{fetch, fresh, results, run};
 
 /// `person:1` with `friend` and `other` both pointing at `person:2`.
 async fn people() -> Result<Surreal<Db>, surrealdb::Error> {
@@ -53,7 +42,7 @@ fn a_return_of_a_parameter_gives_the_value_let_set() {
             .statement(Let::new("total", 3))
             .statement(Return::new(Expr::param("total")))
             .build()?;
-        let values = results(&db, batch, 2).await?;
+        let values = results(&db, batch).await?;
         assert_eq!(values[1], 3_i64.into_value());
         Ok(())
     });
@@ -124,7 +113,7 @@ fn a_top_level_return_is_one_more_result_and_later_statements_run() {
             .statement(Create::new(RecordId::new("log", "after")))
             .statement(Return::new(2))
             .build()?;
-        let values = results(&db, batch, 3).await?;
+        let values = results(&db, batch).await?;
         assert_eq!(values[0], 1_i64.into_value());
         assert_eq!(values[2], 2_i64.into_value());
         let logs: Vec<Value> = fetch(&db, Select::all().from("log").build()?).await?;
@@ -172,7 +161,7 @@ fn a_return_in_an_if_assigned_by_let_ends_the_let_and_leaves_the_variable_unset(
             batch.sql(),
             "LET $v = (IF $qb_0 { RETURN $qb_1 }); RETURN $v; RETURN $qb_2;"
         );
-        let values = results(&db, batch, 3).await?;
+        let values = results(&db, batch).await?;
         assert_eq!(
             values,
             vec![1_i64.into_value(), Value::None, 5_i64.into_value()]

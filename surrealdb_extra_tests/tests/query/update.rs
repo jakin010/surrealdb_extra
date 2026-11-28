@@ -7,7 +7,7 @@ use surrealdb_extra::query::{
 };
 use surrealdb_extra::types::{Array, RecordId, RecordIdKeyRange, SurrealValue, Value, object};
 
-use crate::embedded_db::{TestResult, fetch, fresh, run, select_value};
+use crate::embedded_db::{TestResult, fetch, fresh, record, run, select_value};
 
 /// A fresh database with `person:1` to `person:60`, each with `n` equal
 /// to its key, `tags: ["a"]` and `name: "p<key>"`.
@@ -28,14 +28,6 @@ async fn execute<D: DataState>(
 ) -> Result<surrealdb::IndexedResults, Box<dyn std::error::Error + Send + Sync>> {
     let (sql, variables) = update.build()?.into_parts();
     Ok(db.query(sql).bind(variables).await?.check()?)
-}
-
-async fn record(db: &Surreal<Db>, key: i64) -> Result<Value, surrealdb::Error> {
-    let mut response = db
-        .query("SELECT * OMIT id FROM ONLY $record")
-        .bind(("record", RecordId::new("person", key)))
-        .await?;
-    response.take(0)
 }
 
 fn person(key: i64) -> RecordId {
@@ -110,7 +102,7 @@ async fn set_with_all_four_operators_runs_impl() -> TestResult {
     );
     execute(&db, update).await?;
     assert_eq!(
-        record(&db, 1).await?,
+        record(&db, person(1)).await?,
         object! { n: 0_i64, name: "Tobie", tags: ["a", "b"] }.into_value()
     );
     Ok(())
@@ -129,7 +121,10 @@ async fn unset_over_two_calls_runs_impl() -> TestResult {
         "UPDATE $qb_0 UNSET tags, name"
     );
     execute(&db, update).await?;
-    assert_eq!(record(&db, 1).await?, object! { n: 1_i64 }.into_value());
+    assert_eq!(
+        record(&db, person(1)).await?,
+        object! { n: 1_i64 }.into_value()
+    );
     Ok(())
 }
 
@@ -144,7 +139,7 @@ async fn content_replaces_the_record_impl() -> TestResult {
     assert_eq!(update.clone().build()?.sql(), "UPDATE $qb_0 CONTENT $qb_1");
     execute(&db, update).await?;
     assert_eq!(
-        record(&db, 1).await?,
+        record(&db, person(1)).await?,
         object! { name: "Tobie" }.into_value()
     );
     Ok(())
@@ -161,7 +156,7 @@ async fn merge_keeps_the_other_fields_impl() -> TestResult {
     assert_eq!(update.clone().build()?.sql(), "UPDATE $qb_0 MERGE $qb_1");
     execute(&db, update).await?;
     assert_eq!(
-        record(&db, 1).await?,
+        record(&db, person(1)).await?,
         object! { n: 1_i64, name: "Tobie", tags: ["a"] }.into_value()
     );
     Ok(())
@@ -181,7 +176,7 @@ async fn patch_applies_the_operations_impl() -> TestResult {
     assert_eq!(update.clone().build()?.sql(), "UPDATE $qb_0 PATCH $qb_1");
     execute(&db, update).await?;
     assert_eq!(
-        record(&db, 1).await?,
+        record(&db, person(1)).await?,
         object! { n: 1_i64, name: "Tobie" }.into_value()
     );
     Ok(())
@@ -198,7 +193,7 @@ async fn replace_replaces_the_record_impl() -> TestResult {
     assert_eq!(update.clone().build()?.sql(), "UPDATE $qb_0 REPLACE $qb_1");
     execute(&db, update).await?;
     assert_eq!(
-        record(&db, 1).await?,
+        record(&db, person(1)).await?,
         object! { name: "Tobie" }.into_value()
     );
     Ok(())

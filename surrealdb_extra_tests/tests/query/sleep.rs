@@ -2,13 +2,11 @@ use std::time::{Duration, Instant};
 
 use surrealdb_extra::query::{Expr, If, Query, Sleep};
 
-use crate::embedded_db::{TestResult, fresh, run};
+use crate::embedded_db::{TestResult, fresh, results, run};
 
 /// Runs `query` on a fresh database and fails if any statement fails.
 async fn runs(query: Query) -> TestResult {
-    let db = fresh().await?;
-    let (sql, variables) = query.into_parts();
-    db.query(sql).bind(variables).await?.check()?;
+    results(&fresh().await?, query).await?;
     Ok(())
 }
 

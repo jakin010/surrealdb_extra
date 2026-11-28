@@ -5,7 +5,9 @@ use surrealdb::engine::local::Db;
 use surrealdb_extra::query::{Expr, QueryError, Returning, Select, Selection, Target, Upsert};
 use surrealdb_extra::types::{Array, RecordId, SurrealValue, Value, object};
 
-use crate::embedded_db::{TestError, assert_variables, fetch, fresh, run, select_value};
+use crate::embedded_db::{
+    TestError, assert_variables, count, fetch, fresh, record, run, select_value,
+};
 
 fn person(key: i64) -> RecordId {
     RecordId::new("person", key)
@@ -19,10 +21,6 @@ async fn seeded() -> Result<Surreal<Db>, TestError> {
         .await?
         .check()?;
     Ok(db)
-}
-
-async fn record(db: &Surreal<Db>, key: i64) -> Result<Value, TestError> {
-    select_value(db, &format!("SELECT * OMIT id FROM ONLY person:{key}")).await
 }
 
 #[test]
@@ -95,7 +93,7 @@ fn a_where_that_matches_updates_only_the_matching_records() {
             .build()?;
         let changed: Vec<RecordId> = fetch(&db, query).await?;
         assert_eq!(changed, vec![person(1)]);
-        let count: i64 = select_value(&db, "count(SELECT * FROM person)").await?;
+        let count = count(&db, "person").await?;
         assert_eq!(count, 2);
         Ok(())
     });
@@ -204,12 +202,12 @@ fn set_with_all_four_operators_runs_on_an_existing_and_a_new_record() {
         );
         let _: Vec<Value> = fetch(&db, query).await?;
         assert_eq!(
-            record(&db, 1).await?,
+            record(&db, person(1)).await?,
             object! { n: 0_i64, name: "Tobie", tags: ["a", "b"] }.into_value()
         );
         let _: Vec<Value> = fetch(&db, upsert(2).build()?).await?;
         assert_eq!(
-            record(&db, 2).await?,
+            record(&db, person(2)).await?,
             object! { n: -1_i64, name: "Tobie", tags: ["b", "a"] }.into_value()
         );
         Ok(())
@@ -226,7 +224,10 @@ fn unset_over_two_calls_runs() {
             .build()?;
         assert_eq!(query.sql(), "UPSERT $qb_0 UNSET tags, name");
         let _: Vec<Value> = fetch(&db, query).await?;
-        assert_eq!(record(&db, 1).await?, object! { n: 1_i64 }.into_value());
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { n: 1_i64 }.into_value()
+        );
         Ok(())
     });
 }
@@ -242,7 +243,7 @@ fn content_replaces_an_existing_record_and_creates_a_new_one() {
             assert_eq!(query.sql(), "UPSERT $qb_0 CONTENT $qb_1");
             let _: Vec<Value> = fetch(&db, query).await?;
             assert_eq!(
-                record(&db, key).await?,
+                record(&db, person(key)).await?,
                 object! { name: "Tobie" }.into_value()
             );
         }
@@ -259,12 +260,12 @@ fn merge_keeps_the_other_fields_and_creates_a_new_record() {
         assert_eq!(query.sql(), "UPSERT $qb_0 MERGE $qb_1");
         let _: Vec<Value> = fetch(&db, query).await?;
         assert_eq!(
-            record(&db, 1).await?,
+            record(&db, person(1)).await?,
             object! { n: 1_i64, name: "Tobie", tags: ["a"] }.into_value()
         );
         let _: Vec<Value> = fetch(&db, merge(2).build()?).await?;
         assert_eq!(
-            record(&db, 2).await?,
+            record(&db, person(2)).await?,
             object! { name: "Tobie" }.into_value()
         );
         Ok(())
@@ -282,7 +283,7 @@ fn patch_applies_the_operations() {
         assert_eq!(query.sql(), "UPSERT $qb_0 PATCH $qb_1");
         let _: Vec<Value> = fetch(&db, query).await?;
         assert_eq!(
-            record(&db, 1).await?,
+            record(&db, person(1)).await?,
             object! { n: 1_i64, name: "Tobie" }.into_value()
         );
         Ok(())
@@ -300,7 +301,7 @@ fn replace_replaces_an_existing_record_and_creates_a_new_one() {
             assert_eq!(query.sql(), "UPSERT $qb_0 REPLACE $qb_1");
             let _: Vec<Value> = fetch(&db, query).await?;
             assert_eq!(
-                record(&db, key).await?,
+                record(&db, person(key)).await?,
                 object! { name: "Tobie" }.into_value()
             );
         }
@@ -443,7 +444,10 @@ fn an_upsert_nested_as_a_value_numbers_on_and_runs() {
         );
         let copied: Vec<Vec<String>> = fetch(&db, query).await?;
         assert_eq!(copied, vec![vec!["Two".to_string()]]);
-        assert_eq!(record(&db, 2).await?, object! { name: "Two" }.into_value());
+        assert_eq!(
+            record(&db, person(2)).await?,
+            object! { name: "Two" }.into_value()
+        );
         Ok(())
     });
 }
@@ -470,7 +474,7 @@ fn an_upsert_nested_as_a_target_numbers_on_and_runs() {
         );
         let _: Vec<Value> = fetch(&db, query).await?;
         assert_eq!(
-            record(&db, 2).await?,
+            record(&db, person(2)).await?,
             object! { name: "Two", seen: true }.into_value()
         );
         let query = Select::all()

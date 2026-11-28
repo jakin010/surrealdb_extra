@@ -1,26 +1,12 @@
 use std::time::Duration;
-use surrealdb::Surreal;
-use surrealdb::engine::local::Db;
 
 use surrealdb::types::{RecordId, SurrealValue, Uuid, Value};
 use surrealdb_extra::query::{
-    Batch, Block, Break, Continue, Create, Expr, For, If, Insert, Kill, Let, Live, Query,
-    QueryError, Raw, Relate, Return, Select, Sleep, Transaction, Update, Upsert,
+    Batch, Block, Break, Continue, Create, Expr, For, If, Insert, Kill, Let, Live, QueryError, Raw,
+    Relate, Return, Select, Sleep, Transaction, Update, Upsert,
 };
 
-use crate::embedded_db::{TestError, assert_variables, fresh, ids_of, run, select_value};
-
-/// Sends the query with its variables and gives back every statement's
-/// result, in order.
-async fn results(db: &Surreal<Db>, query: Query) -> Result<Vec<Value>, TestError> {
-    let (sql, variables) = query.into_parts();
-    let mut response = db.query(sql).bind(variables).await?.check()?;
-    let mut values = Vec::new();
-    for index in 0..response.num_statements() {
-        values.push(response.take::<Value>(index)?);
-    }
-    Ok(values)
-}
+use crate::embedded_db::{assert_variables, fresh, ids_of, results, run, select_value};
 
 fn let_user_then_set_account_owner() -> Batch {
     Batch::new()

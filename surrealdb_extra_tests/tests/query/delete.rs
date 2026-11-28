@@ -5,7 +5,7 @@ use surrealdb::engine::local::{Db, Mem};
 use surrealdb::types::{RecordId, RecordIdKeyRange, SurrealValue, Value};
 use surrealdb_extra::query::{Delete, Expr, Query, Returning, Select, Selection, Target};
 
-use crate::embedded_db::{fetch, fresh, ids_of, run, select_value};
+use crate::embedded_db::{count, fetch, fresh, ids_of, run, select_value};
 
 async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
     let db = Surreal::new::<Mem>(()).await?;
@@ -27,11 +27,6 @@ async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
 async fn execute(db: &Surreal<Db>, query: Query) -> Result<Value, surrealdb::Error> {
     let (sql, variables) = query.into_parts();
     db.query(sql).bind(variables).await?.check()?.take(0)
-}
-
-async fn count(db: &Surreal<Db>, table: &str) -> Result<usize, surrealdb::Error> {
-    let rows: Vec<Value> = db.query(format!("SELECT * FROM {table}")).await?.take(0)?;
-    Ok(rows.len())
 }
 
 fn rows(value: Value) -> Vec<Value> {

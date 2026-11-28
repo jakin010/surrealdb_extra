@@ -2,18 +2,11 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb::types::{SurrealValue, Value};
 use surrealdb_extra::query::{
-    Batch, Block, Break, BuildOptions, Continue, Create, Expr, For, If, Let, Query, QueryError,
-    Raw, Select,
+    Batch, Block, Break, BuildOptions, Continue, Create, Expr, For, If, Let, QueryError, Raw,
+    Select,
 };
 
-use crate::embedded_db::{TestError, assert_variables, fresh, run, select_value};
-
-/// Runs the query, checks every statement succeeded, and gives back its
-/// first result.
-async fn first_result(db: &Surreal<Db>, query: Query) -> Result<Value, TestError> {
-    let (sql, variables) = query.into_parts();
-    Ok(db.query(sql).bind(variables).await?.check()?.take(0)?)
-}
+use crate::embedded_db::{TestError, assert_variables, fetch, fresh, run, select_value};
 
 /// A loop that creates one `c` record with `v` set to each element.
 fn create_each(iterable: impl surrealdb_extra::query::IntoExpr) -> For {
@@ -50,7 +43,7 @@ fn the_section_6_example_creates_the_counters_for_one_and_three() {
                 4_i64.into_value(),
             ],
         );
-        assert_eq!(first_result(&db, query).await?, Value::None);
+        assert_eq!(fetch::<Value>(&db, query).await?, Value::None);
         let amounts: Vec<i64> =
             select_value(&db, "SELECT VALUE amount FROM counter ORDER BY amount").await?;
         assert_eq!(amounts, vec![1, 3]);
@@ -63,7 +56,7 @@ fn a_for_over_an_array_runs_the_body_for_each_element_and_gives_none() {
     run(async {
         let db = fresh().await?;
         assert_eq!(
-            first_result(&db, create_each(vec![1, 2, 3]).build()?).await?,
+            fetch::<Value>(&db, create_each(vec![1, 2, 3]).build()?).await?,
             Value::None
         );
         assert_eq!(created_values(&db).await?, vec![1, 2, 3]);
@@ -77,7 +70,7 @@ fn a_for_over_a_range_runs() {
         let db = fresh().await?;
         let query = create_each(Raw::new("1..4")).build()?;
         assert_eq!(query.sql(), "FOR $n IN 1..4 { CREATE c SET v = $n }");
-        assert_eq!(first_result(&db, query).await?, Value::None);
+        assert_eq!(fetch::<Value>(&db, query).await?, Value::None);
         assert_eq!(created_values(&db).await?, vec![1, 2, 3]);
         Ok(())
     });
@@ -95,7 +88,7 @@ fn a_for_over_a_subquery_runs() {
             query.sql(),
             "FOR $n IN (SELECT VALUE v FROM p) { CREATE c SET v = $n }"
         );
-        assert_eq!(first_result(&db, query).await?, Value::None);
+        assert_eq!(fetch::<Value>(&db, query).await?, Value::None);
         assert_eq!(created_values(&db).await?, vec![10, 20]);
         Ok(())
     });
@@ -107,7 +100,7 @@ fn an_empty_body_builds_and_runs() {
         let db = fresh().await?;
         let query = For::new("n", vec![1, 2], Block::new()).build()?;
         assert_eq!(query.sql(), "FOR $n IN $qb_0 {}");
-        assert_eq!(first_result(&db, query).await?, Value::None);
+        assert_eq!(fetch::<Value>(&db, query).await?, Value::None);
         Ok(())
     });
 }
@@ -126,7 +119,7 @@ fn an_odd_name_renders_in_backticks_and_runs() {
             query.sql(),
             "FOR $`odd name` IN $qb_0 { CREATE c SET v = $`odd name` }"
         );
-        first_result(&db, query).await?;
+        fetch::<Value>(&db, query).await?;
         assert_eq!(created_values(&db).await?, vec![1, 2]);
         Ok(())
     });
