@@ -1,0 +1,5 @@
+error: name the argument: `name = value`
+ --> tests/ui/fail/query/raw_positional_argument.rs:4:31
+  |
+4 |     let _ = raw!("age > {a}", 1);
+  |                               ^
