@@ -7,13 +7,35 @@ use crate::types::{Duration, ToSql};
 
 /// A `SLEEP` statement: renders `SLEEP 500ms`, the duration written as
 /// text.
+///
+/// SurrealDB takes only a duration literal here, not a parameter, so the
+/// duration is part of the text and the query has no variables. A zero
+/// duration renders `SLEEP 0ns`.
+///
+/// A `Sleep` is a [`Statement`], not an expression: it can't be a value
+/// inside another statement.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use surrealdb_extra::query::Sleep;
+///
+/// let query = Sleep::new(Duration::from_millis(500)).build()?;
+/// assert_eq!(query.sql(), "SLEEP 500ms");
+/// assert!(query.variables().is_empty());
+///
+/// let query = Sleep::new(Duration::from_millis(1500)).build()?;
+/// assert_eq!(query.sql(), "SLEEP 1s500ms");
+/// # Ok::<(), surrealdb_extra::query::QueryError>(())
+/// ```
 #[derive(Clone)]
 pub struct Sleep {
     duration: Duration,
 }
 
 impl Sleep {
-    /// A pause of `duration`.
+    /// A pause of `duration`: a [`std::time::Duration`] or a SurrealDB
+    /// [`Duration`].
     #[must_use]
     pub fn new(duration: impl Into<Duration>) -> Self {
         Self {
@@ -21,12 +43,12 @@ impl Sleep {
         }
     }
 
-    /// The SurrealQL text and its variables, or the first input that is
-    /// wrong.
+    /// The SurrealQL text, with no variables.
     ///
     /// # Errors
     ///
-    /// Fails with the [`QueryError`] of the first input that is wrong.
+    /// A `Sleep` has no input that can be wrong, so this succeeds; it returns
+    /// a `Result` like every other builder.
     pub fn build(self) -> Result<Query, QueryError> {
         self.build_with(BuildOptions::new())
     }
@@ -98,7 +120,7 @@ impl fmt::Debug for Sleep {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::query::{Batch, Block, TopLevelStatement};
+    use crate::query::{Batch, Block, Expr, If, TopLevelStatement};
 
     #[test]
     fn a_sleep_renders_its_duration_as_text() {
@@ -107,6 +129,63 @@ mod tests {
             .unwrap();
         assert_eq!(query.sql(), "SLEEP 500ms");
         assert!(query.variables().is_empty());
+    }
+
+    #[test]
+    fn a_duration_with_several_units_renders_each_unit() {
+        let query = Sleep::new(std::time::Duration::from_millis(1500))
+            .build()
+            .unwrap();
+        assert_eq!(query.sql(), "SLEEP 1s500ms");
+    }
+
+    #[test]
+    fn a_zero_duration_renders_zero_nanoseconds() {
+        let query = Sleep::new(std::time::Duration::ZERO).build().unwrap();
+        assert_eq!(query.sql(), "SLEEP 0ns");
+        assert!(query.variables().is_empty());
+    }
+
+    #[test]
+    fn a_surrealdb_duration_renders_like_a_std_duration() {
+        let query = Sleep::new(Duration::from(std::time::Duration::from_secs(90)))
+            .build()
+            .unwrap();
+        assert_eq!(query.sql(), "SLEEP 1m30s");
+    }
+
+    #[test]
+    fn a_prefix_or_inlined_values_change_nothing() {
+        let query = Sleep::new(std::time::Duration::from_millis(10))
+            .build_with(BuildOptions::new().prefix("p_"))
+            .unwrap();
+        assert_eq!(query.sql(), "SLEEP 10ms");
+        assert!(query.variables().is_empty());
+        let query = Sleep::new(std::time::Duration::from_millis(10))
+            .build_with(BuildOptions::new().inline_trusted_values())
+            .unwrap();
+        assert_eq!(query.sql(), "SLEEP 10ms");
+    }
+
+    #[test]
+    fn a_cloned_sleep_builds_the_same_query() {
+        let sleep = Sleep::new(std::time::Duration::from_secs(2));
+        assert_eq!(sleep.clone().build().unwrap(), sleep.build().unwrap());
+    }
+
+    #[test]
+    fn debug_shows_the_duration() {
+        let debug = format!("{:?}", Sleep::new(std::time::Duration::from_secs(1)));
+        assert!(debug.starts_with("Sleep { duration: "), "{debug}");
+    }
+
+    #[test]
+    fn a_sleep_inside_an_if_renders_in_its_block() {
+        let query = If::when(Expr::param("go"))
+            .then(Sleep::new(std::time::Duration::from_millis(10)))
+            .build()
+            .unwrap();
+        assert!(query.sql().contains("SLEEP 10ms"), "{}", query.sql());
     }
 
     #[test]
