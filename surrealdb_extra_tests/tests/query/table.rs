@@ -1,5 +1,5 @@
-use surrealdb::types::{RecordId, SurrealValue, Value};
-use surrealdb_extra::query::{Expr, Field, Select, SelectFields};
+use surrealdb::types::{RecordId, SurrealValue, Value, object};
+use surrealdb_extra::query::{Expr, Field, Insert, Select, SelectFields, Upsert};
 use surrealdb_extra::table::Table;
 
 use crate::embedded_db::{fetch, fresh, run, select_value};
@@ -71,6 +71,29 @@ fn select_value_binds_a_string_as_a_value_like_every_expression() {
 }
 
 #[test]
+fn select_field_renders_the_values_of_the_named_field() {
+    let query = Person::select_field("id").build().unwrap();
+    assert_eq!(query.sql(), "SELECT VALUE id FROM person");
+    assert!(query.variables().is_empty());
+}
+
+#[test]
+fn select_field_takes_a_field_path() {
+    let query = Person::select_field(Field::new("address").part("city"))
+        .build()
+        .unwrap();
+    assert_eq!(query.sql(), "SELECT VALUE address.city FROM person");
+}
+
+#[test]
+fn select_field_equals_select_value_of_the_field() {
+    assert_eq!(
+        Person::select_field("name").build().unwrap(),
+        Person::select_value(Field::new("name")).build().unwrap()
+    );
+}
+
+#[test]
 fn create_renders_the_bare_table() {
     let query = Person::create().build().unwrap();
     assert_eq!(query.sql(), "CREATE person");
@@ -98,6 +121,31 @@ fn update_record_binds_the_record_id() {
     assert_eq!(query.sql(), "UPDATE $qb_0");
     assert_eq!(query.variables().len(), 1);
     assert_eq!(query.variables().get("qb_0"), Some(&tobie()));
+}
+
+#[test]
+fn upsert_renders_the_bare_table() {
+    let query = Person::upsert().build().unwrap();
+    assert_eq!(query.sql(), "UPSERT person");
+    assert!(query.variables().is_empty());
+}
+
+#[test]
+fn upsert_record_binds_the_record_id() {
+    let query = Person::upsert_record("tobie").build().unwrap();
+    assert_eq!(query.sql(), "UPSERT $qb_0");
+    assert_eq!(query.variables().len(), 1);
+    assert_eq!(query.variables().get("qb_0"), Some(&tobie()));
+}
+
+#[test]
+fn insert_renders_into_the_table() {
+    let query = Person::insert()
+        .value(object! { name: "Tobie" })
+        .build()
+        .unwrap();
+    assert_eq!(query.sql(), "INSERT INTO person $qb_0");
+    assert_eq!(query.variables().len(), 1);
 }
 
 #[test]
@@ -132,6 +180,7 @@ fn a_record_shortcut_takes_a_uuid_crate_uuid() {
     for query in [
         Person::create_record(uuid).build().unwrap(),
         Person::update_record(uuid).build().unwrap(),
+        Person::upsert_record(uuid).build().unwrap(),
         Person::delete_record(uuid).build().unwrap(),
     ] {
         assert_eq!(
@@ -176,6 +225,42 @@ fn the_shortcuts_equal_the_builders_they_stand_for() {
         Person::select_value(Expr::field("name")).build().unwrap(),
         Select::value(Expr::field("name"))
             .from("person")
+            .build()
+            .unwrap()
+    );
+    assert_eq!(
+        Person::upsert().set("age", 30).build().unwrap(),
+        Upsert::new(surrealdb::types::Table::from("person"))
+            .set("age", 30)
+            .build()
+            .unwrap()
+    );
+    assert_eq!(
+        Person::upsert_record(1).set("age", 30).build().unwrap(),
+        Upsert::new(RecordId::new("person", 1))
+            .set("age", 30)
+            .build()
+            .unwrap()
+    );
+    assert_eq!(
+        Person::insert()
+            .value(object! { name: "Tobie" })
+            .build()
+            .unwrap(),
+        Insert::into("person")
+            .value(object! { name: "Tobie" })
+            .build()
+            .unwrap()
+    );
+    assert_eq!(
+        Person::insert()
+            .fields(["id", "name"])
+            .values([Expr::value(1), Expr::value("Tobie")])
+            .build()
+            .unwrap(),
+        Insert::into("person")
+            .fields(["id", "name"])
+            .values([Expr::value(1), Expr::value("Tobie")])
             .build()
             .unwrap()
     );
@@ -264,6 +349,90 @@ fn the_database_runs_every_shortcut() {
         let _: Value = fetch(&db, Person::delete().build()?).await?;
         let rows: Vec<Value> = fetch(&db, Person::select_all().build()?).await?;
         assert!(rows.is_empty());
+        Ok(())
+    });
+}
+
+#[test]
+fn the_database_runs_the_upsert_insert_and_select_field_shortcuts() {
+    run(async {
+        let db = fresh().await?;
+
+        let _: Value = fetch(
+            &db,
+            Person::insert()
+                .value(object! { id: RecordId::new("person", "jaime"), age: 20 })
+                .build()?,
+        )
+        .await?;
+        let _: Value = fetch(
+            &db,
+            Person::insert()
+                .fields(["id", "age"])
+                .values([Expr::value(RecordId::new("person", 2)), Expr::value(40)])
+                .build()?,
+        )
+        .await?;
+        let _: Value = fetch(&db, Person::upsert_record("tobie").set("age", 30).build()?).await?;
+        let _: Value = fetch(&db, Person::upsert_record(1).set("age", 50).build()?).await?;
+        let uuid = uuid::Uuid::new_v4();
+        let _: Value = fetch(&db, Person::upsert_record(uuid).set("age", 60).build()?).await?;
+        let count: usize = select_value(&db, "RETURN count(SELECT * FROM person)").await?;
+        assert_eq!(count, 5);
+
+        let _: Value = fetch(
+            &db,
+            Person::upsert()
+                .set_add("age", 1)
+                .condition(Expr::field("age").gte(0))
+                .build()?,
+        )
+        .await?;
+        let mut ages: Vec<i64> = fetch(&db, Person::select_field("age").build()?).await?;
+        ages.sort_unstable();
+        assert_eq!(ages, [21, 31, 41, 51, 61]);
+
+        let ids: Vec<RecordId> = fetch(
+            &db,
+            Person::select_field("id")
+                .condition(Expr::field("age").lt(35))
+                .build()?,
+        )
+        .await?;
+        let mut ids: Vec<Value> = ids.into_iter().map(SurrealValue::into_value).collect();
+        ids.sort_by_key(|id| format!("{id:?}"));
+        let mut expected = vec![
+            RecordId::new("person", "jaime").into_value(),
+            RecordId::new("person", "tobie").into_value(),
+        ];
+        expected.sort_by_key(|id| format!("{id:?}"));
+        assert_eq!(ids, expected);
+
+        let ids: Vec<RecordId> = fetch(
+            &db,
+            Person::select_field("id")
+                .condition(Expr::field("age").eq(61))
+                .build()?,
+        )
+        .await?;
+        assert_eq!(
+            ids,
+            [RecordId::new("person", surrealdb::types::Uuid::from(uuid))]
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn the_database_creates_one_record_for_upsert_without_a_condition() {
+    run(async {
+        let db = fresh().await?;
+
+        let _: Value = fetch(&db, Person::upsert_record("tobie").set("age", 30).build()?).await?;
+        let _: Value = fetch(&db, Person::upsert().set_add("age", 1).build()?).await?;
+        let mut ages: Vec<i64> = fetch(&db, Person::select_field("age").build()?).await?;
+        ages.sort_unstable();
+        assert_eq!(ages, [1, 30]);
         Ok(())
     });
 }
