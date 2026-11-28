@@ -3,7 +3,7 @@ use std::time::Duration;
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb_extra::query::{
-    BuildOptions, Expr, Field, Insert, InsertInto, QueryError, Returning, Select, Selection,
+    BuildOptions, Expr, Field, Group, Insert, InsertInto, QueryError, Returning, Select, Selection,
     TableRef,
 };
 use surrealdb_extra::types::{Array, Datetime, RecordId, SurrealValue, Table, Value, object};
@@ -630,4 +630,129 @@ fn every_builder_state_clones_and_prints_without_values() {
         "INSERT INTO person (name) VALUES ($qb_0)"
     );
     assert_eq!(value.build().unwrap().sql(), "INSERT INTO person $qb_0");
+}
+
+#[test]
+fn a_grouped_subquery_source_adds_each_row_through_input_on_duplicate() {
+    run(async {
+        let totals = Select::fields([
+            Selection::expr(Expr::field("day")).alias("id"),
+            Selection::expr(Expr::function("math::sum", [Expr::field("amount")])).alias("total"),
+        ])
+        .from("sale")
+        .group(Group::by(["day"]));
+        let query = Insert::into("daily_total")
+            .value(totals)
+            .on_duplicate_set_add("total", Expr::param("input").part("total"))
+            .returning(Returning::After)
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "INSERT INTO daily_total (SELECT day AS id, math::sum(amount) AS total FROM sale \
+             GROUP BY day) ON DUPLICATE KEY UPDATE total += $input.total RETURN AFTER"
+        );
+        assert_variables(&query, &[]);
+        let db = fresh().await?;
+        db.query(
+            "CREATE sale:1 SET day = 'd1', amount = 2; CREATE sale:2 SET day = 'd1', amount = 3; \
+             CREATE sale:3 SET day = 'd2', amount = 4; CREATE daily_total:d1 SET total = 100;",
+        )
+        .await?
+        .check()?;
+        let rows: Vec<Value> = fetch(&db, query).await?;
+        let day = |key: &str| RecordId::new("daily_total", key);
+        assert_eq!(
+            rows,
+            vec![
+                object! { id: day("d1"), total: 105 }.into_value(),
+                object! { id: day("d2"), total: 4 }.into_value(),
+            ]
+        );
+        assert_eq!(count(&db, "daily_total").await?, 2);
+        Ok(())
+    });
+}
+
+#[test]
+fn relation_in_the_fields_and_values_form_inserts_each_edge() {
+    run(async {
+        let post = RecordId::new("post", 1);
+        let query = Insert::relation_into("likes")
+            .fields(["in", "out", "at"])
+            .values([
+                Expr::value(person(1)),
+                Expr::value(post.clone()),
+                Expr::value(1),
+            ])
+            .values([
+                Expr::value(person(2)),
+                Expr::value(post.clone()),
+                Expr::value(2),
+            ])
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "INSERT RELATION INTO likes (`in`, `out`, `at`) VALUES ($qb_0, $qb_1, $qb_2), \
+             ($qb_3, $qb_4, $qb_5)"
+        );
+        assert_variables(
+            &query,
+            &[
+                person(1).into_value(),
+                post.clone().into_value(),
+                1.into_value(),
+                person(2).into_value(),
+                post.clone().into_value(),
+                2.into_value(),
+            ],
+        );
+        let db = fresh().await?;
+        let rows: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(rows.len(), 2);
+        let edges: Vec<Value> =
+            select_value(&db, "SELECT in, out, at FROM likes ORDER BY in").await?;
+        assert_eq!(
+            edges,
+            vec![
+                object! { "in": person(1), "out": post.clone(), "at": 1 }.into_value(),
+                object! { "in": person(2), "out": post, "at": 2 }.into_value(),
+            ]
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn relation_with_on_duplicate_increments_the_existing_edge() {
+    run(async {
+        let edge = object! {
+            id: RecordId::new("likes", 1),
+            "in": person(1),
+            "out": RecordId::new("post", 1),
+        };
+        let query = Insert::relation_into("likes")
+            .value(edge.clone())
+            .on_duplicate_set_add("count", 1)
+            .returning(Returning::value(Expr::field("count")))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "INSERT RELATION INTO likes $qb_0 ON DUPLICATE KEY UPDATE `count` += $qb_1 \
+             RETURN VALUE `count`"
+        );
+        assert_variables(&query, &[edge.into_value(), 1.into_value()]);
+        let db = fresh().await?;
+        db.query("INSERT RELATION INTO likes { id: likes:1, in: person:1, out: post:1, count: 1 }")
+            .await?
+            .check()?;
+        let rows: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(rows, vec![2.into_value()]);
+        assert_eq!(count(&db, "likes").await?, 1);
+        let ends: Vec<Value> = select_value(&db, "SELECT in, out FROM likes").await?;
+        assert_eq!(
+            ends,
+            vec![object! { "in": person(1), "out": RecordId::new("post", 1) }.into_value()]
+        );
+        Ok(())
+    });
 }

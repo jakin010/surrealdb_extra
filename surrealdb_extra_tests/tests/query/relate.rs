@@ -451,3 +451,108 @@ fn a_nested_relate_renders_in_parentheses_numbers_on_and_runs() -> TestResult {
     });
     Ok(())
 }
+
+#[test]
+fn or_update_with_set_increments_an_existing_edge() {
+    run(async {
+        let db = seeded().await?;
+        let relate = || {
+            Relate::new(person(1), RecordId::new("likes", 1), person(2))
+                .or_update()
+                .set_add("count", 1_i64)
+                .set_add_unique("tags", "a")
+                .returning(Returning::value(Expr::field("count")))
+        };
+        let query = relate().build()?;
+        assert_eq!(
+            query.sql(),
+            "RELATE OR UPDATE $qb_0->$qb_1->$qb_2 SET `count` += $qb_3, tags +?= $qb_4 \
+             RETURN VALUE `count`"
+        );
+        assert_variables(
+            &query,
+            &[
+                person(1).into_value(),
+                RecordId::new("likes", 1).into_value(),
+                person(2).into_value(),
+                1_i64.into_value(),
+                "a".into_value(),
+            ],
+        );
+        assert_eq!(fetch::<Value>(&db, query).await?, vec![1_i64].into_value());
+        assert_eq!(
+            fetch::<Value>(&db, relate().build()?).await?,
+            vec![2_i64].into_value()
+        );
+        let tags: Vec<Value> = select_value(&db, "SELECT VALUE tags FROM likes").await?;
+        assert_eq!(tags, [vec!["a"].into_value()]);
+        assert_eq!(edges(&db, "likes").await?, [pair(person(1), person(2))]);
+        Ok(())
+    });
+}
+
+#[test]
+fn or_update_with_a_different_end_fails_and_leaves_the_edge_unchanged() {
+    run(async {
+        let db = seeded().await?;
+        db.query("RELATE person:1->likes:5->article:1")
+            .await?
+            .check()?;
+        let cases = [
+            (person(2), article(1), "Cannot change the `in` endpoint"),
+            (person(1), person(2), "Cannot change the `out` endpoint"),
+        ];
+        for (from, to, message) in cases {
+            let query = Relate::new(from.clone(), RecordId::new("likes", 5), to.clone())
+                .or_update()
+                .set("w", 1_i64)
+                .build()?;
+            assert_eq!(
+                query.sql(),
+                "RELATE OR UPDATE $qb_0->$qb_1->$qb_2 SET w = $qb_3"
+            );
+            assert_variables(
+                &query,
+                &[
+                    from.into_value(),
+                    RecordId::new("likes", 5).into_value(),
+                    to.into_value(),
+                    1_i64.into_value(),
+                ],
+            );
+            let error = fetch::<Value>(&db, query).await.unwrap_err().to_string();
+            assert!(error.contains(message), "{error}");
+        }
+        assert_eq!(edges(&db, "likes").await?, [pair(person(1), article(1))]);
+        let weights: Vec<Value> = select_value(&db, "SELECT VALUE w FROM likes").await?;
+        assert_eq!(weights, [Value::None]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_plain_relate_to_an_existing_edge_id_with_the_same_ends_updates_it() {
+    run(async {
+        let db = seeded().await?;
+        let relate = |weight: i64| {
+            Relate::new(person(1), RecordId::new("likes", 7), article(1)).set("w", weight)
+        };
+        let query = relate(1).build()?;
+        assert_eq!(query.sql(), "RELATE $qb_0->$qb_1->$qb_2 SET w = $qb_3");
+        assert_variables(
+            &query,
+            &[
+                person(1).into_value(),
+                RecordId::new("likes", 7).into_value(),
+                article(1).into_value(),
+                1_i64.into_value(),
+            ],
+        );
+        fetch::<Value>(&db, query).await?;
+        fetch::<Value>(&db, relate(2).build()?).await?;
+        let weights: Vec<i64> = select_value(&db, "SELECT VALUE w FROM likes").await?;
+        assert_eq!(weights, [2]);
+        assert_eq!(edges(&db, "likes").await?, [pair(person(1), article(1))]);
+        Ok(())
+    });
+}
