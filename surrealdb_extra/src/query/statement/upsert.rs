@@ -8,7 +8,7 @@ use crate::query::{
     Assign, BuildOptions, DataState, Document, Expr, Field, IntoExpr, IntoTargets, NoData, Query,
     QueryError, Returning, Statement, Target, Unset,
 };
-use crate::types::{Duration, SurrealValue, ToSql};
+use crate::types::{Duration, ToSql};
 
 /// An `UPSERT` statement: updates the records that match, or creates one
 /// when none does.
@@ -145,31 +145,54 @@ impl Upsert<NoData> {
     }
 
     /// Replaces each record with the document, keeping its id:
-    /// `CONTENT $qb_n`, the document bound as one variable.
+    /// `CONTENT document`. A value binds as one variable, and a value that turns into
+    /// `NONE` or `NULL` is written as the keyword. An expression renders in
+    /// place: [`Expr::object`], [`Expr::param`], a [`Field`], a subquery.
+    /// SurrealDB checks the document when the query runs; it must be an object.
+    /// A [`Raw`](crate::query::Raw) document holds one expression, no
+    /// further clauses.
+    ///
+    /// With a field, `content(Field::new("sub"))`, each record is replaced
+    /// with its own `sub` object.
     #[must_use]
-    pub fn content(self, document: impl SurrealValue) -> Upsert<Document> {
+    pub fn content(self, document: impl IntoExpr) -> Upsert<Document> {
         self.document(Data::content(document))
     }
 
-    /// Merges the document into each record: `MERGE $qb_n`, the document
-    /// bound as one variable.
+    /// Merges the document into each record: `MERGE document`.
+    /// A value binds as one variable, and a value that turns into
+    /// `NONE` or `NULL` is written as the keyword. An expression renders in
+    /// place: [`Expr::object`], [`Expr::param`], a [`Field`], a subquery.
+    /// SurrealDB checks the document when the query runs; it must be an object.
+    /// A [`Raw`](crate::query::Raw) document holds one expression, no
+    /// further clauses.
     #[must_use]
-    pub fn merge(self, document: impl SurrealValue) -> Upsert<Document> {
+    pub fn merge(self, document: impl IntoExpr) -> Upsert<Document> {
         self.document(Data::merge(document))
     }
 
     /// Changes each record with JSON Patch operations, an array of objects
     /// such as `{ op: "replace", path: "/name", value: "Tobie" }`:
-    /// `PATCH $qb_n`, the array bound as one variable.
+    /// `PATCH operations`. A value binds as one variable, and a value that turns into
+    /// `NONE` or `NULL` is written as the keyword. An expression renders in
+    /// place: [`Expr::object`], [`Expr::param`], a [`Field`], a subquery.
+    /// SurrealDB checks the document when the query runs; it must be an array of operations.
+    /// A [`Raw`](crate::query::Raw) document holds one expression, no
+    /// further clauses.
     #[must_use]
-    pub fn patch(self, operations: impl SurrealValue) -> Upsert<Document> {
+    pub fn patch(self, operations: impl IntoExpr) -> Upsert<Document> {
         self.document(Data::patch(operations))
     }
 
     /// Replaces each record with the document, keeping its id:
-    /// `REPLACE $qb_n`, the document bound as one variable.
+    /// `REPLACE document`. A value binds as one variable, and a value that turns into
+    /// `NONE` or `NULL` is written as the keyword. An expression renders in
+    /// place: [`Expr::object`], [`Expr::param`], a [`Field`], a subquery.
+    /// SurrealDB checks the document when the query runs; it must be an object.
+    /// A [`Raw`](crate::query::Raw) document holds one expression, no
+    /// further clauses.
     #[must_use]
-    pub fn replace(self, document: impl SurrealValue) -> Upsert<Document> {
+    pub fn replace(self, document: impl IntoExpr) -> Upsert<Document> {
         self.document(Data::replace(document))
     }
 

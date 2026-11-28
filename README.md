@@ -145,6 +145,19 @@ let query = Upsert::new(RecordId::new("person", "tobie"))
 assert_eq!(query.sql(), "UPSERT $qb_0 SET name = $qb_1, visits += $qb_2 RETURN AFTER TIMEOUT 2s");
 ```
 
+`CONTENT`, `MERGE`, `PATCH` and `REPLACE` take a value, bound as one variable, or an expression that reads the record.
+
+```rust
+use surrealdb_extra::query::{Expr, Update};
+use surrealdb_extra::types::RecordId;
+
+let query = Update::new(RecordId::new("person", "tobie"))
+    .merge(Expr::object([("visits", Expr::field("visits") + 1)]))
+    .build()
+    .unwrap();
+assert_eq!(query.sql(), "UPDATE $qb_0 MERGE { visits: visits + $qb_1 }");
+```
+
 `Insert` takes one value (an object or an array of objects) or rows of `VALUES`. In `ON DUPLICATE KEY UPDATE`, `$input` is the document being inserted.
 
 ```rust

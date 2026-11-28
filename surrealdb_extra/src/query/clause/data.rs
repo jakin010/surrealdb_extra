@@ -1,7 +1,6 @@
 use crate::query::clause::Assignment;
 use crate::query::sql_writer::SqlWriter;
-use crate::query::{Expr, Field, QueryError};
-use crate::types::SurrealValue;
+use crate::query::{Expr, Field, IntoExpr, QueryError};
 
 /// The data clause of `UPDATE`, `UPSERT` and `RELATE`: none, `SET ..`,
 /// `UNSET ..` or one document clause. The builders' typestate decides
@@ -27,23 +26,27 @@ pub(crate) enum DocumentKind {
 }
 
 impl Data {
-    /// `CONTENT $qb_n`, the document bound as one variable.
-    pub(crate) fn content(document: impl SurrealValue) -> Self {
+    /// `CONTENT document`: a value bound as one variable, an expression in
+    /// place.
+    pub(crate) fn content(document: impl IntoExpr) -> Self {
         Self::document(DocumentKind::Content, document)
     }
 
-    /// `MERGE $qb_n`, the document bound as one variable.
-    pub(crate) fn merge(document: impl SurrealValue) -> Self {
+    /// `MERGE document`: a value bound as one variable, an expression in
+    /// place.
+    pub(crate) fn merge(document: impl IntoExpr) -> Self {
         Self::document(DocumentKind::Merge, document)
     }
 
-    /// `PATCH $qb_n`, the operations bound as one variable.
-    pub(crate) fn patch(operations: impl SurrealValue) -> Self {
+    /// `PATCH operations`: a value bound as one variable, an expression in
+    /// place.
+    pub(crate) fn patch(operations: impl IntoExpr) -> Self {
         Self::document(DocumentKind::Patch, operations)
     }
 
-    /// `REPLACE $qb_n`, the document bound as one variable.
-    pub(crate) fn replace(document: impl SurrealValue) -> Self {
+    /// `REPLACE document`: a value bound as one variable, an expression in
+    /// place.
+    pub(crate) fn replace(document: impl IntoExpr) -> Self {
         Self::document(DocumentKind::Replace, document)
     }
 
@@ -96,10 +99,10 @@ impl Data {
         Ok(())
     }
 
-    fn document(kind: DocumentKind, value: impl SurrealValue) -> Self {
+    fn document(kind: DocumentKind, value: impl IntoExpr) -> Self {
         Self::Document {
             kind,
-            value: Expr::value(value),
+            value: value.into_expr(),
         }
     }
 }
@@ -108,6 +111,7 @@ impl Data {
 mod tests {
     use super::*;
     use crate::query::Query;
+    use crate::types::SurrealValue;
     use crate::types::{Array, Value, object};
 
     fn built(data: &Data) -> Result<Query, QueryError> {
@@ -202,6 +206,63 @@ mod tests {
             query.variables().get("qb_0"),
             Some(&operations.into_value())
         );
+    }
+
+    #[test]
+    fn each_document_kind_renders_an_expression_in_place() {
+        let document = Expr::object([("n", Expr::field("n") + 10_i64)]);
+        let cases = [
+            (Data::content(document.clone()), " CONTENT { n: n + $qb_0 }"),
+            (Data::merge(document.clone()), " MERGE { n: n + $qb_0 }"),
+            (Data::replace(document.clone()), " REPLACE { n: n + $qb_0 }"),
+            (
+                Data::patch(Expr::array([document])),
+                " PATCH [{ n: n + $qb_0 }]",
+            ),
+        ];
+        for (data, expected) in cases {
+            let query = built(&data).unwrap();
+            assert_eq!(query.sql(), expected);
+            assert_eq!(query.variables().get("qb_0"), Some(&10_i64.into_value()));
+        }
+    }
+
+    #[test]
+    fn a_parameter_a_field_and_raw_text_are_documents() {
+        assert_eq!(
+            built(&Data::content(Expr::param("doc"))).unwrap().sql(),
+            " CONTENT $doc"
+        );
+        assert_eq!(
+            built(&Data::merge(Field::new("sub"))).unwrap().sql(),
+            " MERGE sub"
+        );
+        let query = built(&Data::replace(crate::query::Raw::new("{ a: 1 }"))).unwrap();
+        assert_eq!(query.sql(), " REPLACE { a: 1 }");
+        assert!(query.variables().is_empty());
+    }
+
+    #[test]
+    fn an_empty_object_document_renders_braces() {
+        let query = built(&Data::content(Expr::object(Vec::<(&str, Expr)>::new()))).unwrap();
+        assert_eq!(query.sql(), " CONTENT {}");
+    }
+
+    #[test]
+    fn an_error_inside_a_document_names_its_clause() {
+        let document = Expr::object([("a", Expr::field(""))]);
+        let cases = [
+            (Data::content(document.clone()), "content"),
+            (Data::merge(document.clone()), "merge"),
+            (Data::patch(document.clone()), "patch"),
+            (Data::replace(document), "replace"),
+        ];
+        for (data, clause) in cases {
+            assert_eq!(
+                built(&data).unwrap_err().to_string(),
+                format!("empty field path in `{clause}`")
+            );
+        }
     }
 
     #[test]

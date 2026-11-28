@@ -9,7 +9,7 @@ use crate::query::{
     Assign, BuildOptions, Content, DataState, Expr, Field, IntoExpr, IntoTargets, NoData, Query,
     QueryError, Returning, Statement, Target,
 };
-use crate::types::{Duration, SurrealValue, ToSql};
+use crate::types::{Duration, ToSql};
 
 /// A `CREATE` statement.
 ///
@@ -116,13 +116,32 @@ impl Create<NoData> {
         self.assign(Assignment::set_add_unique(field, value))
     }
 
-    /// Sets the whole record with `CONTENT $qb_n`, binding the document as
-    /// one variable. A document that turns into `NONE` or `NULL` is written
-    /// as the keyword.
+    /// Sets the whole record from the document: `CONTENT document`.
+    /// A value binds as one variable, and a value that turns into
+    /// `NONE` or `NULL` is written as the keyword. An expression renders in
+    /// place: [`Expr::object`], [`Expr::param`], a [`Field`], a subquery.
+    /// SurrealDB checks the document when the query runs; it must be an object.
+    /// A [`Raw`](crate::query::Raw) document holds one expression, no
+    /// further clauses.
+    ///
+    /// A field names a field of the record being created, which doesn't
+    /// exist yet: SurrealDB fails with "Cannot use NONE in a CONTENT clause".
+    ///
+    /// ```rust
+    /// use surrealdb_extra::query::{Batch, Create, Expr, Let};
+    /// use surrealdb_extra::types::object;
+    ///
+    /// let query = Batch::new()
+    ///     .statement(Let::new("doc", object! { name: "Tobie" }))
+    ///     .statement(Create::new("person").content(Expr::param("doc")))
+    ///     .build()
+    ///     .unwrap();
+    /// assert_eq!(query.sql(), "LET $doc = $qb_0; CREATE person CONTENT $doc;");
+    /// ```
     #[must_use]
-    pub fn content(self, document: impl SurrealValue) -> Create<Content> {
+    pub fn content(self, document: impl IntoExpr) -> Create<Content> {
         Create {
-            data: Data::Content(Expr::value(document)),
+            data: Data::Content(document.into_expr()),
             ..self.into_state()
         }
     }
@@ -328,6 +347,7 @@ impl<D: DataState> fmt::Debug for Create<D> {
 mod tests {
     use super::*;
     use crate::query::Selection;
+    use crate::types::SurrealValue;
     use crate::types::{Object, RecordId, Table, Value};
 
     fn sql(create: Create<impl DataState>) -> String {

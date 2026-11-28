@@ -8,7 +8,7 @@ use crate::query::{
     Assign, BuildOptions, Content, DataState, Expr, Field, IntoExpr, NoData, Query, QueryError,
     Returning, Statement, Target,
 };
-use crate::types::{Duration, RecordId, SurrealValue, Table, ToSql};
+use crate::types::{Duration, RecordId, Table, ToSql};
 
 /// A `RELATE` statement: an edge record from one record to another.
 ///
@@ -201,11 +201,15 @@ impl Relate<NoData> {
         self.assign(Assignment::set_add_unique(field, value))
     }
 
-    /// Sets the edge's fields from the document: `CONTENT $qb_n`, the
-    /// document bound as one variable. A document that turns into `NONE`
-    /// or `NULL` is written as the keyword.
+    /// Sets the edge's fields from the document: `CONTENT document`.
+    /// A value binds as one variable, and a value that turns into
+    /// `NONE` or `NULL` is written as the keyword. An expression renders in
+    /// place: [`Expr::object`], [`Expr::param`], a [`Field`], a subquery.
+    /// SurrealDB checks the document when the query runs; it must be an object.
+    /// A [`Raw`](crate::query::Raw) document holds one expression, no
+    /// further clauses.
     #[must_use]
-    pub fn content(mut self, document: impl SurrealValue) -> Relate<Content> {
+    pub fn content(mut self, document: impl IntoExpr) -> Relate<Content> {
         self.data = Data::content(document);
         self.into_state()
     }
@@ -480,6 +484,7 @@ mod tests {
 
     use super::*;
     use crate::query::{Batch, Block, Create, Raw, Select, Selection, TopLevelStatement};
+    use crate::types::SurrealValue;
     use crate::types::{Object, Value};
 
     fn person() -> RecordId {
