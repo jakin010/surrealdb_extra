@@ -2,8 +2,8 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb::types::{RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
-    Block, Create, Expr, If, IfCondition, IfElse, Query, QueryError, Select, Selection, Throw,
-    Update,
+    Batch, Block, Create, Delete, Expr, If, IfCondition, IfElse, Let, Query, QueryError, Select,
+    Selection, Throw, Update,
 };
 
 use crate::embedded_db::{TestError, assert_variables, fetch, fresh, run, select_value};
@@ -438,6 +438,96 @@ fn a_throw_message_built_with_string_concat_reaches_the_error() {
             error.contains("An error occurred: email taken@example.com is taken"),
             "{error}"
         );
+        Ok(())
+    });
+}
+
+fn gone_or_delete_then_done() -> IfElse {
+    If::when(Expr::param("found").is_none())
+        .then(Expr::inline("gone"))
+        .otherwise(
+            Block::new()
+                .statement(Delete::new(Expr::param("record")))
+                .value("done"),
+        )
+}
+
+/// `$found` and `$record` set by `LET`, then the `IF`: gives the `IF`'s
+/// value and the persons left.
+async fn gone_or_done(db: &Surreal<Db>, found: Expr) -> Result<(Value, Value), TestError> {
+    let query = Batch::new()
+        .statement(Let::new("found", found))
+        .statement(Let::new("record", RecordId::new("person", "a")))
+        .statement(gone_or_delete_then_done())
+        .build()?;
+    let (sql, variables) = query.into_parts();
+    let value: Value = db.query(sql).bind(variables).await?.check()?.take(2)?;
+    let persons: Value = select_value(db, "SELECT VALUE id FROM person ORDER BY id").await?;
+    Ok((value, persons))
+}
+
+#[test]
+fn a_branch_ending_in_a_value_renders_the_value_last() {
+    let query = gone_or_delete_then_done().build().unwrap();
+    assert_eq!(
+        query.sql(),
+        "IF $found IS NONE { 'gone' } ELSE { DELETE $record; $qb_0 }"
+    );
+    assert_variables(&query, &["done".into_value()]);
+}
+
+#[test]
+fn a_branch_ending_in_a_value_returns_gone_for_none_and_deletes_then_returns_done_otherwise() {
+    run(async {
+        let db = seeded().await?;
+        let (value, persons) = gone_or_done(&db, Expr::none()).await?;
+        assert_eq!(value, "gone".into_value());
+        assert_eq!(
+            persons,
+            vec![RecordId::new("person", "a"), RecordId::new("person", "b")].into_value()
+        );
+
+        let (value, persons) = gone_or_done(&db, Expr::value(true)).await?;
+        assert_eq!(value, "done".into_value());
+        assert_eq!(persons, vec![RecordId::new("person", "b")].into_value());
+        Ok(())
+    });
+}
+
+#[test]
+fn a_block_of_one_value_renders_it_bound_and_returns_it() {
+    run(async {
+        let query = If::when(true).then(Block::new().value(1_i64)).build()?;
+        assert_eq!(query.sql(), "IF $qb_0 { $qb_1 }");
+        assert_variables(&query, &[true.into_value(), 1_i64.into_value()]);
+        let db = fresh().await?;
+        let value: i64 = fetch(&db, query).await?;
+        assert_eq!(value, 1);
+        Ok(())
+    });
+}
+
+#[test]
+fn values_and_statements_in_a_block_run_in_call_order_and_the_last_is_its_value() {
+    run(async {
+        let block = Block::new()
+            .value("first")
+            .statement(Create::new(RecordId::new("log", "one")))
+            .value(2_i64)
+            .statement(Update::new(account()).set("seen", true))
+            .value("last");
+        let query = If::when(true).then(block).build()?;
+        assert_eq!(
+            query.sql(),
+            "IF $qb_0 { $qb_1; CREATE $qb_2; $qb_3; UPDATE $qb_4 SET seen = $qb_5; $qb_6 }"
+        );
+        let db = seeded().await?;
+        let value: String = fetch(&db, query).await?;
+        assert_eq!(value, "last");
+        let seen: bool = select_value(&db, "SELECT VALUE seen FROM ONLY account:one").await?;
+        assert!(seen);
+        let logs: Vec<RecordId> = select_value(&db, "SELECT VALUE id FROM log").await?;
+        assert_eq!(logs, vec![RecordId::new("log", "one")]);
         Ok(())
     });
 }

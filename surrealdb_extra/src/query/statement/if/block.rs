@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::query::expr::NestedStatement;
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::Sealed;
-use crate::query::{QueryError, Statement};
+use crate::query::{IntoExpr, QueryError, Statement};
 
 /// The statements of one `IF` branch: renders `{ a; b }`, or `{}` when
 /// empty.
@@ -50,6 +50,32 @@ impl Block {
     ) -> Self {
         self.statements.push(Arc::new(statement));
         self
+    }
+
+    /// Adds a value after the statements already in the block, so a branch
+    /// can end in a plain Rust value. A Rust value is bound as `$qb_n`, as
+    /// everywhere an expression is taken.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::{Block, Delete, Expr, If};
+    ///
+    /// let query = If::when(Expr::param("found").is_none())
+    ///     .then(Expr::inline("gone"))
+    ///     .otherwise(
+    ///         Block::new()
+    ///             .statement(Delete::new(Expr::param("record")))
+    ///             .value("done"),
+    ///     )
+    ///     .build()?;
+    /// assert_eq!(
+    ///     query.sql(),
+    ///     "IF $found IS NONE { 'gone' } ELSE { DELETE $record; $qb_0 }"
+    /// );
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    #[must_use]
+    pub fn value(self, value: impl IntoExpr) -> Self {
+        self.statement(value.into_expr())
     }
 
     pub(crate) fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
@@ -121,6 +147,38 @@ mod tests {
         let query = built(&block).unwrap();
         assert_eq!(query.sql(), "{ $qb_0; $x; $qb_1 }");
         assert_eq!(query.variables().get("qb_1"), Some(&2_i64.into_value()));
+    }
+
+    #[test]
+    fn a_value_binds_like_a_value_expression() {
+        let query = built(&Block::new().value(1_i64)).unwrap();
+        assert_eq!(
+            query,
+            built(&Block::new().statement(Expr::value(1_i64))).unwrap()
+        );
+        assert_eq!(query.sql(), "{ $qb_0 }");
+        assert_eq!(query.variables().get("qb_0"), Some(&1_i64.into_value()));
+    }
+
+    #[test]
+    fn values_and_statements_keep_their_call_order() {
+        let block = Block::new()
+            .value("first")
+            .statement(Raw::new("$x"))
+            .value(Expr::inline(2_i64))
+            .statement(Throw::new("last"));
+        let query = built(&block).unwrap();
+        assert_eq!(query.sql(), "{ $qb_0; $x; 2; THROW $qb_1 }");
+        assert_eq!(
+            query.variables().get("qb_1"),
+            Some(&"last".to_string().into_value())
+        );
+    }
+
+    #[test]
+    fn a_builder_as_a_value_renders_in_parentheses() {
+        let block = Block::new().value(Select::all().from("person"));
+        assert_eq!(built(&block).unwrap().sql(), "{ (SELECT * FROM person) }");
     }
 
     #[test]

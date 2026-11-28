@@ -137,6 +137,26 @@ impl Select {
         }
     }
 
+    /// Returns one value instead of an array: `FROM ONLY`. Calling it again,
+    /// or after [`from_only`](SelectFields::from_only), changes nothing.
+    ///
+    /// `build` doesn't count the rows: with several targets, or a target
+    /// that gives several rows without `LIMIT 1`, SurrealDB fails at run
+    /// time.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::Select;
+    ///
+    /// let query = Select::all().from("person").limit(1).only().build()?;
+    /// assert_eq!(query.sql(), "SELECT * FROM ONLY person LIMIT 1");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    #[must_use]
+    pub fn only(mut self) -> Self {
+        self.only = true;
+        self
+    }
+
     /// Leaves fields out of the result: `OMIT a, b`. Adds to earlier calls.
     #[must_use]
     pub fn omit<I>(mut self, fields: I) -> Self
@@ -753,6 +773,37 @@ mod tests {
             sql(Select::all().from_only(["a", "b"])),
             "SELECT * FROM ONLY a, b"
         );
+    }
+
+    #[test]
+    fn only_renders_from_only_in_grammar_order_whatever_the_call_order() {
+        let expected = "SELECT * FROM ONLY person WHERE ok LIMIT 1";
+        assert_unbound(
+            Select::all()
+                .from("person")
+                .condition(Field::new("ok"))
+                .limit(1)
+                .only(),
+            expected,
+        );
+        assert_unbound(
+            Select::all()
+                .from("person")
+                .only()
+                .limit(1)
+                .condition(Field::new("ok")),
+            expected,
+        );
+    }
+
+    #[test]
+    fn only_called_again_or_after_from_only_changes_nothing() {
+        let expected = "SELECT * FROM ONLY person LIMIT 1";
+        assert_unbound(
+            Select::all().from("person").limit(1).only().only(),
+            expected,
+        );
+        assert_unbound(Select::all().from_only("person").limit(1).only(), expected);
     }
 
     #[test]
