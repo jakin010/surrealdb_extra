@@ -1,0 +1,27 @@
+error[E0599]: no method named `content` found for struct `Relate<Assign>` in the current scope
+ --> tests/ui/fail/query/relate_two_data_clauses.rs:7:10
+  |
+5 |       let _ = Relate::new(Expr::param("a"), "likes", Expr::param("b"))
+  |  _____________-
+6 | |         .set("weight", 1)
+7 | |         .content(Value::None);
+  | |         -^^^^^^^ method not found in `Relate<Assign>`
+  | |_________|
+  |
+  |
+  = note: the method was found for `Relate`
+
+error[E0599]: no method named `set` found for struct `Relate<Content>` in the current scope
+  --> tests/ui/fail/query/relate_two_data_clauses.rs:10:10
+   |
+ 8 |       let _ = Relate::new(Expr::param("a"), "likes", Expr::param("b"))
+   |  _____________-
+ 9 | |         .content(Value::None)
+10 | |         .set("weight", 1);
+   | |         -^^^ method not found in `Relate<Content>`
+   | |_________|
+   |
+   |
+   = note: the method was found for
+           - `Relate`
+           - `Relate<Assign>`
