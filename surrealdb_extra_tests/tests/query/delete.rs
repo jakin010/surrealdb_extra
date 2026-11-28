@@ -3,7 +3,7 @@ use std::time::Duration;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use surrealdb::types::{RecordId, RecordIdKeyRange, SurrealValue, Value};
-use surrealdb_extra::query::{Delete, Expr, Query, Return, Select, Selection, Target};
+use surrealdb_extra::query::{Delete, Expr, Query, Returning, Select, Selection, Target};
 
 use crate::embedded_db::{fetch, fresh, ids_of, run, select_value};
 
@@ -50,7 +50,7 @@ fn the_section_six_example_renders_with_one_variable() {
     let query = Delete::new("person")
         .with_noindex()
         .condition(Expr::field("age").lt(18))
-        .returning(Return::Before)
+        .returning(Returning::Before)
         .timeout(Duration::from_secs(5))
         .explain()
         .build()
@@ -70,7 +70,7 @@ fn the_example_returns_the_deleted_records_and_keeps_the_others() {
         let query = Delete::new("person")
             .with_noindex()
             .condition(Expr::field("age").lt(18))
-            .returning(Return::Before)
+            .returning(Returning::Before)
             .timeout(Duration::from_secs(5))
             .build()?;
         let deleted = rows(execute(&db, query).await?);
@@ -93,7 +93,7 @@ fn the_database_accepts_each_shape_of_delete() {
 
         let only = Delete::new(person(2))
             .only()
-            .returning(Return::Before)
+            .returning(Returning::Before)
             .build()?;
         assert_eq!(only.sql(), "DELETE ONLY $qb_0 RETURN BEFORE");
         let deleted = execute(&db, only).await?;
@@ -111,7 +111,7 @@ fn the_database_accepts_each_shape_of_delete() {
         let table = Delete::new("person")
             .with_noindex()
             .condition(Expr::field("age").gte(18))
-            .returning(Return::Diff)
+            .returning(Returning::Diff)
             .timeout(Duration::from_secs(5))
             .build()?;
         assert_eq!(
@@ -169,7 +169,9 @@ fn an_edge_target_deletes_the_edge() {
 fn a_delete_of_a_missing_record_builds_and_returns_an_empty_array() {
     run(async {
         let db = seeded().await?;
-        let query = Delete::new(person(99)).returning(Return::Before).build()?;
+        let query = Delete::new(person(99))
+            .returning(Returning::Before)
+            .build()?;
         assert_eq!(rows(execute(&db, query).await?), Vec::<Value>::new());
 
         let plain = Delete::new(person(99)).build()?;
@@ -182,17 +184,17 @@ fn a_delete_of_a_missing_record_builds_and_returns_an_empty_array() {
 fn each_return_form_runs_and_after_gives_none_for_each_deleted_record() {
     run(async {
         let cases = [
-            (Return::None, "DELETE $qb_0 RETURN NONE"),
-            (Return::Null, "DELETE $qb_0 RETURN NULL"),
-            (Return::Diff, "DELETE $qb_0 RETURN DIFF"),
-            (Return::After, "DELETE $qb_0 RETURN AFTER"),
-            (Return::Before, "DELETE $qb_0 RETURN BEFORE"),
+            (Returning::None, "DELETE $qb_0 RETURN NONE"),
+            (Returning::Null, "DELETE $qb_0 RETURN NULL"),
+            (Returning::Diff, "DELETE $qb_0 RETURN DIFF"),
+            (Returning::After, "DELETE $qb_0 RETURN AFTER"),
+            (Returning::Before, "DELETE $qb_0 RETURN BEFORE"),
             (
-                Return::value(Expr::field("id")),
+                Returning::value(Expr::field("id")),
                 "DELETE $qb_0 RETURN VALUE id",
             ),
             (
-                Return::fields([
+                Returning::fields([
                     Selection::field("name"),
                     Selection::field("age").alias("years"),
                 ]),
@@ -210,17 +212,19 @@ fn each_return_form_runs_and_after_gives_none_for_each_deleted_record() {
         // SurrealDB 4.0.1 gives `NONE` for each deleted record, not the empty
         // array the docs describe.
         let db = seeded().await?;
-        let after = Delete::new(person(1)).returning(Return::After).build()?;
+        let after = Delete::new(person(1)).returning(Returning::After).build()?;
         assert_eq!(rows(execute(&db, after).await?), vec![Value::None]);
 
         let default = Delete::new(RecordId::new("user", 1)).build()?;
         assert_eq!(rows(execute(&db, default).await?), Vec::<Value>::new());
 
-        let before = Delete::new(person(2)).returning(Return::Before).build()?;
+        let before = Delete::new(person(2))
+            .returning(Returning::Before)
+            .build()?;
         assert_eq!(rows(execute(&db, before).await?).len(), 1);
 
         let value = Delete::new(person(3))
-            .returning(Return::value(Expr::field("id")))
+            .returning(Returning::value(Expr::field("id")))
             .build()?;
         let ids = rows(execute(&db, value).await?);
         assert_eq!(ids, vec![Value::None]);
@@ -234,7 +238,7 @@ fn delete_only_with_two_targets_builds_and_fails_at_run_time() {
         let db = seeded().await?;
         let query = Delete::new([person(1), person(2)])
             .only()
-            .returning(Return::Before)
+            .returning(Returning::Before)
             .build()?;
         assert_eq!(query.sql(), "DELETE ONLY $qb_0, $qb_1 RETURN BEFORE");
         let result = execute(&db, query).await;
@@ -293,7 +297,7 @@ fn an_empty_target_list_and_an_empty_index_list_fail_naming_the_clause() {
 fn a_cloned_delete_builds_equal_queries_and_debug_hides_values() {
     let delete = Delete::new(person(1))
         .condition(Expr::field("password").eq("hunter2"))
-        .returning(Return::Before);
+        .returning(Returning::Before);
     assert_eq!(
         delete.clone().build().unwrap(),
         delete.clone().build().unwrap()
@@ -338,7 +342,7 @@ fn a_delete_where_with_a_subquery_two_deep_removes_only_the_comments_of_banned_a
             .condition(Expr::field("author").is_in(banned));
         let query = Delete::new("comment")
             .condition(Expr::field("post").is_in(posts))
-            .returning(Return::Before)
+            .returning(Returning::Before)
             .build()?;
         assert_eq!(
             query.sql(),
@@ -383,7 +387,7 @@ fn a_delete_over_a_record_id_range_keeps_the_records_outside_it() {
             .check()?;
         let range = RecordId::new("person", RecordIdKeyRange::from(2..5));
         let query = Delete::new(range.clone())
-            .returning(Return::Before)
+            .returning(Returning::Before)
             .build()?;
         assert_eq!(query.sql(), "DELETE $qb_0 RETURN BEFORE");
         assert_eq!(query.variables().len(), 1);

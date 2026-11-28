@@ -6,7 +6,7 @@ use super::sql_writer::SqlWriter;
 use super::statement::sealed::Sealed;
 use super::{
     Assign, DataState, Document, Expr, Field, IntoExpr, IntoTargets, NoData, Query, QueryError,
-    Return, Statement, Target, Unset,
+    Returning, Statement, Target, Unset,
 };
 use crate::types::{Duration, SurrealValue, ToSql};
 
@@ -52,14 +52,14 @@ use crate::types::{Duration, SurrealValue, ToSql};
 /// ```
 /// use std::time::Duration;
 ///
-/// use surrealdb_extra::query::{Expr, Return, Update};
+/// use surrealdb_extra::query::{Expr, Returning, Update};
 /// use surrealdb_extra::types::{RecordId, RecordIdKeyRange, object};
 ///
 /// let query = Update::new(RecordId::new("person", RecordIdKeyRange::from(1..50)))
 ///     .with_noindex()
 ///     .merge(object! { settings: object! { theme: "dark" } })
 ///     .condition(Expr::field("settings.theme").is_none())
-///     .returning(Return::Diff)
+///     .returning(Returning::Diff)
 ///     .timeout(Duration::from_secs(10))
 ///     .explain()
 ///     .build()?;
@@ -76,7 +76,7 @@ pub struct Update<D: DataState = NoData> {
     index: Option<IndexHint>,
     data: Data,
     condition: Option<Expr>,
-    returning: Option<Return>,
+    returning: Option<Returning>,
     timeout: Option<Duration>,
     explain: Option<Explain>,
     state: PhantomData<fn() -> D>,
@@ -270,7 +270,7 @@ impl<D: DataState> Update<D> {
     /// What the statement gives back: `RETURN ..`. Replaces an earlier
     /// call.
     #[must_use]
-    pub fn returning(mut self, returning: Return) -> Self {
+    pub fn returning(mut self, returning: Returning) -> Self {
         self.returning = Some(returning);
         self
     }
@@ -500,7 +500,7 @@ mod tests {
             .with_noindex()
             .merge(document.clone())
             .condition(Expr::field("settings.theme").is_none())
-            .returning(Return::Diff)
+            .returning(Returning::Diff)
             .timeout(StdDuration::from_secs(10))
             .explain()
             .build()
@@ -521,7 +521,7 @@ mod tests {
         let query = Update::new("person")
             .explain_full()
             .timeout(StdDuration::from_secs(1))
-            .returning(Return::After)
+            .returning(Returning::After)
             .condition(Expr::field("age").gt(1_i64))
             .with_index(["idx_age"])
             .only()
@@ -668,14 +668,14 @@ mod tests {
     #[test]
     fn each_return_form_renders() {
         let cases = [
-            (Return::None, "RETURN NONE"),
-            (Return::Null, "RETURN NULL"),
-            (Return::Diff, "RETURN DIFF"),
-            (Return::After, "RETURN AFTER"),
-            (Return::Before, "RETURN BEFORE"),
-            (Return::value(Expr::field("id")), "RETURN VALUE id"),
+            (Returning::None, "RETURN NONE"),
+            (Returning::Null, "RETURN NULL"),
+            (Returning::Diff, "RETURN DIFF"),
+            (Returning::After, "RETURN AFTER"),
+            (Returning::Before, "RETURN BEFORE"),
+            (Returning::value(Expr::field("id")), "RETURN VALUE id"),
             (
-                Return::fields([Selection::field("name"), Selection::field("n").alias("c")]),
+                Returning::fields([Selection::field("name"), Selection::field("n").alias("c")]),
                 "RETURN name, n AS c",
             ),
         ];
@@ -690,8 +690,8 @@ mod tests {
     #[test]
     fn single_value_clauses_replace_on_a_repeated_call() {
         let query = Update::new("p")
-            .returning(Return::Before)
-            .returning(Return::After)
+            .returning(Returning::Before)
+            .returning(Returning::After)
             .timeout(StdDuration::from_secs(5))
             .timeout(StdDuration::from_millis(1500))
             .condition(Expr::field("a"))
@@ -784,7 +784,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.to_string(), "empty field path in `where`");
         let error = Update::new("p")
-            .returning(Return::fields(Vec::<Selection>::new()))
+            .returning(Returning::fields(Vec::<Selection>::new()))
             .build()
             .unwrap_err();
         assert_eq!(error, QueryError::EmptyList { clause: "return" });
@@ -825,7 +825,7 @@ mod tests {
         let update = Update::new(RecordId::new("person", 1))
             .set("name", "Tobie")
             .condition(Expr::field("age").gt(18_i64))
-            .returning(Return::After);
+            .returning(Returning::After);
         assert_eq!(
             update.clone().build().unwrap(),
             update.clone().build().unwrap()

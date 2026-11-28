@@ -4,7 +4,7 @@ mod group;
 mod index_hint;
 mod order;
 mod order_by;
-mod r#return;
+mod returning;
 mod selection;
 mod target;
 
@@ -14,6 +14,6 @@ pub use group::Group;
 pub(crate) use index_hint::IndexHint;
 pub use order::Order;
 pub(crate) use order_by::OrderBy;
-pub use r#return::Return;
+pub use returning::Returning;
 pub use selection::Selection;
 pub use target::{IntoTargets, Target};

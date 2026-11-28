@@ -82,7 +82,7 @@ mod transaction;
 mod update;
 
 pub use batch::Batch;
-pub use clause::{Group, IntoTargets, Order, Return, Selection, Target};
+pub use clause::{Group, IntoTargets, Order, Returning, Selection, Target};
 pub use create::Create;
 pub use data_state::{Assign, Content, DataState, Document, NoData, Unset};
 pub use delete::Delete;

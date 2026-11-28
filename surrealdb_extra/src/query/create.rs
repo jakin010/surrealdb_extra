@@ -7,7 +7,7 @@ use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::sealed::Sealed;
 use crate::query::{
     Assign, Content, DataState, Expr, Field, IntoExpr, IntoTargets, NoData, Query, QueryError,
-    Return, Statement, Target,
+    Returning, Statement, Target,
 };
 use crate::types::{Duration, SurrealValue, ToSql};
 
@@ -16,7 +16,7 @@ use crate::types::{Duration, SurrealValue, ToSql};
 /// ```rust
 /// use std::time::Duration;
 ///
-/// use surrealdb_extra::query::{Create, Return};
+/// use surrealdb_extra::query::{Create, Returning};
 /// use surrealdb_extra::types::RecordId;
 ///
 /// let query = Create::new(RecordId::new("person", "tobie"))
@@ -25,7 +25,7 @@ use crate::types::{Duration, SurrealValue, ToSql};
 ///     .set_add("tags", "new")
 ///     .set_add_unique("seen", "home")
 ///     .set_subtract("score", 1)
-///     .returning(Return::After)
+///     .returning(Returning::After)
 ///     .timeout(Duration::from_secs(2))
 ///     .build()?;
 ///
@@ -61,7 +61,7 @@ pub struct Create<D: DataState = NoData> {
     only: bool,
     targets: Vec<Target>,
     data: Data,
-    returning: Option<Return>,
+    returning: Option<Returning>,
     timeout: Option<Duration>,
     // `fn() -> D` keeps the builder `Send + Sync` whatever the marker.
     state: PhantomData<fn() -> D>,
@@ -182,7 +182,7 @@ impl<D: DataState> Create<D> {
 
     /// Sets the `RETURN` clause, replacing an earlier one.
     #[must_use]
-    pub fn returning(mut self, returning: Return) -> Self {
+    pub fn returning(mut self, returning: Returning) -> Self {
         self.returning = Some(returning);
         self
     }
@@ -316,7 +316,7 @@ mod tests {
     fn the_section_six_example_renders_every_clause_in_grammar_order() {
         let query = Create::new(RecordId::new("person", "tobie"))
             .timeout(std::time::Duration::from_secs(2))
-            .returning(Return::After)
+            .returning(Returning::After)
             .only()
             .set("name", "Tobie")
             .set_add("tags", "new")
@@ -375,14 +375,14 @@ mod tests {
     #[test]
     fn each_return_form_renders_after_the_data_clause() {
         let cases = [
-            (Return::None, "RETURN NONE"),
-            (Return::Null, "RETURN NULL"),
-            (Return::Diff, "RETURN DIFF"),
-            (Return::After, "RETURN AFTER"),
-            (Return::Before, "RETURN BEFORE"),
-            (Return::value(Expr::field("name")), "RETURN VALUE name"),
+            (Returning::None, "RETURN NONE"),
+            (Returning::Null, "RETURN NULL"),
+            (Returning::Diff, "RETURN DIFF"),
+            (Returning::After, "RETURN AFTER"),
+            (Returning::Before, "RETURN BEFORE"),
+            (Returning::value(Expr::field("name")), "RETURN VALUE name"),
             (
-                Return::fields([Selection::field("name"), Selection::field("age").alias("a")]),
+                Returning::fields([Selection::field("name"), Selection::field("age").alias("a")]),
                 "RETURN name, age AS a",
             ),
         ];
@@ -399,9 +399,9 @@ mod tests {
     #[test]
     fn returning_and_timeout_replace_an_earlier_call() {
         let create = Create::new("person")
-            .returning(Return::Diff)
+            .returning(Returning::Diff)
             .timeout(std::time::Duration::from_secs(1))
-            .returning(Return::None)
+            .returning(Returning::None)
             .timeout(std::time::Duration::from_millis(1500));
         assert_eq!(sql(create), "CREATE person RETURN NONE TIMEOUT 1s500ms");
     }
@@ -435,7 +435,7 @@ mod tests {
             "error: empty field path in `set`"
         );
         assert_eq!(
-            sql(Create::new("person").returning(Return::fields(Vec::<Selection>::new()))),
+            sql(Create::new("person").returning(Returning::fields(Vec::<Selection>::new()))),
             "error: empty list in `return`, which needs at least one item"
         );
     }
@@ -478,7 +478,7 @@ mod tests {
     fn debug_redacts_bound_values() {
         let set = Create::new(RecordId::new("person", "secret-id"))
             .set("password", "hunter2")
-            .returning(Return::value(Expr::value("returned-secret")));
+            .returning(Returning::value(Expr::value("returned-secret")));
         let printed = format!("{set:?}");
         assert!(
             printed.starts_with("Create { only: false, targets: ["),

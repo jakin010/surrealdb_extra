@@ -3,7 +3,7 @@ use std::fmt;
 use crate::query::clause::{Explain, IndexHint, Target};
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::sealed::Sealed;
-use crate::query::{Expr, IntoExpr, IntoTargets, Query, QueryError, Return, Statement};
+use crate::query::{Expr, IntoExpr, IntoTargets, Query, QueryError, Returning, Statement};
 use crate::types::{Duration, ToSql};
 
 /// A `DELETE` statement.
@@ -25,12 +25,12 @@ use crate::types::{Duration, ToSql};
 /// ```
 /// use std::time::Duration;
 ///
-/// use surrealdb_extra::query::{Delete, Expr, Return};
+/// use surrealdb_extra::query::{Delete, Expr, Returning};
 ///
 /// let query = Delete::new("person")
 ///     .with_noindex()
 ///     .condition(Expr::field("age").lt(18))
-///     .returning(Return::Before)
+///     .returning(Returning::Before)
 ///     .timeout(Duration::from_secs(5))
 ///     .explain()
 ///     .build()?;
@@ -47,7 +47,7 @@ pub struct Delete {
     targets: Vec<Target>,
     index: Option<IndexHint>,
     condition: Option<Expr>,
-    returning: Option<Return>,
+    returning: Option<Returning>,
     timeout: Option<Duration>,
     explain: Option<Explain>,
 }
@@ -112,7 +112,7 @@ impl Delete {
 
     /// `RETURN ..`: what the statement gives back. Replaces an earlier one.
     #[must_use]
-    pub fn returning(mut self, returning: Return) -> Self {
+    pub fn returning(mut self, returning: Returning) -> Self {
         self.returning = Some(returning);
         self
     }
@@ -247,7 +247,7 @@ mod tests {
         let query = Delete::new("person")
             .with_noindex()
             .condition(Expr::field("age").lt(18))
-            .returning(Return::Before)
+            .returning(Returning::Before)
             .timeout(StdDuration::from_secs(5))
             .explain()
             .build()
@@ -356,8 +356,8 @@ mod tests {
         let query = Delete::new("person")
             .condition(Expr::field("a").eq(1))
             .condition(Expr::field("b").eq(2))
-            .returning(Return::After)
-            .returning(Return::Diff)
+            .returning(Returning::After)
+            .returning(Returning::Diff)
             .timeout(StdDuration::from_secs(1))
             .timeout(StdDuration::from_millis(500))
             .build()
@@ -374,7 +374,7 @@ mod tests {
         let query = Delete::new("person")
             .explain()
             .timeout(StdDuration::from_secs(5))
-            .returning(Return::Before)
+            .returning(Returning::Before)
             .condition(Expr::field("age").lt(18))
             .with_noindex()
             .only()
@@ -389,17 +389,17 @@ mod tests {
     #[test]
     fn each_return_form_renders() {
         let cases = [
-            (Return::None, "DELETE person RETURN NONE"),
-            (Return::Null, "DELETE person RETURN NULL"),
-            (Return::Diff, "DELETE person RETURN DIFF"),
-            (Return::After, "DELETE person RETURN AFTER"),
-            (Return::Before, "DELETE person RETURN BEFORE"),
+            (Returning::None, "DELETE person RETURN NONE"),
+            (Returning::Null, "DELETE person RETURN NULL"),
+            (Returning::Diff, "DELETE person RETURN DIFF"),
+            (Returning::After, "DELETE person RETURN AFTER"),
+            (Returning::Before, "DELETE person RETURN BEFORE"),
             (
-                Return::value(Expr::field("id")),
+                Returning::value(Expr::field("id")),
                 "DELETE person RETURN VALUE id",
             ),
             (
-                Return::fields([Selection::field("name"), Selection::field("age").alias("a")]),
+                Returning::fields([Selection::field("name"), Selection::field("age").alias("a")]),
                 "DELETE person RETURN name, age AS a",
             ),
         ];
@@ -432,7 +432,7 @@ mod tests {
     fn values_in_return_number_after_the_condition() {
         let query = Delete::new(RecordId::new("person", 1))
             .condition(Expr::field("age").gt(1))
-            .returning(Return::value(Expr::field("age") + 2))
+            .returning(Returning::value(Expr::field("age") + 2))
             .build()
             .unwrap();
         assert_eq!(
@@ -512,7 +512,7 @@ mod tests {
     #[test]
     fn an_empty_return_list_fails_naming_return() {
         let error = Delete::new("person")
-            .returning(Return::fields(Vec::<Selection>::new()))
+            .returning(Returning::fields(Vec::<Selection>::new()))
             .build()
             .unwrap_err();
         assert_eq!(error, QueryError::EmptyList { clause: "return" });
@@ -522,7 +522,7 @@ mod tests {
     fn a_cloned_delete_builds_the_same_query_twice() {
         let delete = Delete::new(RecordId::new("person", "tobie"))
             .condition(Expr::field("secret").eq("hunter2"))
-            .returning(Return::Before);
+            .returning(Returning::Before);
         let first = delete.clone().build().unwrap();
         let second = delete.build().unwrap();
         assert_eq!(first, second);
@@ -534,7 +534,7 @@ mod tests {
             .only()
             .with_index(["idx_age"])
             .condition(Expr::field("secret").eq("hunter2"))
-            .returning(Return::value(Expr::value("hidden-value")))
+            .returning(Returning::value(Expr::value("hidden-value")))
             .timeout(StdDuration::from_secs(5))
             .explain_full();
         let debug = format!("{delete:?}");
@@ -556,7 +556,8 @@ mod tests {
     #[test]
     fn a_delete_as_an_expression_renders_in_parentheses_numbering_on() {
         let outer = Expr::value(1)
-            + Delete::new(RecordId::new("person", 1)).returning(Return::value(Expr::field("age")));
+            + Delete::new(RecordId::new("person", 1))
+                .returning(Returning::value(Expr::field("age")));
         let mut writer = SqlWriter::new();
         outer.render(&mut writer, "where").unwrap();
         let query = writer.finish();
@@ -571,7 +572,7 @@ mod tests {
     fn a_delete_as_a_target_renders_in_parentheses_numbering_on() {
         let inner = Delete::new("person")
             .condition(Expr::field("age").lt(18))
-            .returning(Return::Before);
+            .returning(Returning::Before);
         let query = Delete::new([
             Target::from(RecordId::new("person", 1)),
             Target::from(inner),

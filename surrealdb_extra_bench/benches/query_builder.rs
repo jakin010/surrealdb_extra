@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use surrealdb_extra::query::{
-    Create, Delete, Expr, Group, Order, Query, QueryError, Return, Select, Selection, Transaction,
-    Update,
+    Create, Delete, Expr, Group, Order, Query, QueryError, Returning, Select, Selection,
+    Transaction, Update,
 };
 use surrealdb_extra::types::{RecordId, RecordIdKeyRange, object};
 
@@ -64,7 +64,7 @@ fn create(criterion: &mut Criterion) {
         .set_add("tags", "new")
         .set_add_unique("seen", "home")
         .set_subtract("score", 1)
-        .returning(Return::After)
+        .returning(Returning::After)
         .timeout(Duration::from_secs(2));
     bench_build(criterion, "complex CREATE", &complex, Create::build);
 }
@@ -77,7 +77,7 @@ fn update(criterion: &mut Criterion) {
         .with_noindex()
         .merge(object! { settings: object! { theme: "dark" } })
         .condition(Expr::field("settings.theme").is_none())
-        .returning(Return::Diff)
+        .returning(Returning::Diff)
         .timeout(Duration::from_secs(10))
         .explain();
     bench_build(criterion, "complex UPDATE", &complex, Update::build);
@@ -90,7 +90,7 @@ fn delete(criterion: &mut Criterion) {
     let complex = Delete::new("person")
         .with_noindex()
         .condition(Expr::field("age").lt(18))
-        .returning(Return::Before)
+        .returning(Returning::Before)
         .timeout(Duration::from_secs(5))
         .explain();
     bench_build(criterion, "complex DELETE", &complex, Delete::build);

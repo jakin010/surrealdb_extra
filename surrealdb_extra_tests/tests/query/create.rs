@@ -4,7 +4,7 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb::types::{Object, RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
-    Assign, Content, Create, Expr, NoData, Query, QueryError, Return, Selection,
+    Assign, Content, Create, Expr, NoData, Query, QueryError, Returning, Selection,
 };
 
 use crate::embedded_db::{fresh, run};
@@ -29,7 +29,7 @@ fn the_section_six_example_renders_exactly_and_creates_the_record() {
         .set_add("tags", "new")
         .set_add_unique("seen", "home")
         .set_subtract("score", 1)
-        .returning(Return::After)
+        .returning(Returning::After)
         .timeout(Duration::from_secs(2))
         .build()
         .unwrap();
@@ -123,14 +123,14 @@ fn content_with_an_object_creates_the_record_with_that_content() {
 #[test]
 fn every_return_form_renders_and_runs() {
     let cases = [
-        (Return::None, "RETURN NONE"),
-        (Return::Null, "RETURN NULL"),
-        (Return::Diff, "RETURN DIFF"),
-        (Return::After, "RETURN AFTER"),
-        (Return::Before, "RETURN BEFORE"),
-        (Return::value(Expr::field("name")), "RETURN VALUE name"),
+        (Returning::None, "RETURN NONE"),
+        (Returning::Null, "RETURN NULL"),
+        (Returning::Diff, "RETURN DIFF"),
+        (Returning::After, "RETURN AFTER"),
+        (Returning::Before, "RETURN BEFORE"),
+        (Returning::value(Expr::field("name")), "RETURN VALUE name"),
         (
-            Return::fields([
+            Returning::fields([
                 Selection::field("name"),
                 Selection::field("age").alias("years"),
             ]),
@@ -274,7 +274,7 @@ fn a_create_used_as_a_value_numbers_on_from_the_outer_query_and_runs() {
     let nested = Create::new(RecordId::new("person", "inner"))
         .only()
         .set("name", "Inner")
-        .returning(Return::value(Expr::field("id")));
+        .returning(Returning::value(Expr::field("id")));
     let query = Create::new(RecordId::new("log", 1))
         .only()
         .set("first", "outer")

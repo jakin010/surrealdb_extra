@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
-use surrealdb_extra::query::{DataState, Expr, Query, Return, Select, Selection, Target, Update};
+use surrealdb_extra::query::{
+    DataState, Expr, Query, Returning, Select, Selection, Target, Update,
+};
 use surrealdb_extra::types::{Array, RecordId, RecordIdKeyRange, SurrealValue, Value, object};
 
 use crate::embedded_db::{TestResult, fetch, fresh, run, select_value};
@@ -45,7 +47,7 @@ fn section_6_example() -> Update<surrealdb_extra::query::Document> {
         .with_noindex()
         .merge(object! { settings: object! { theme: "dark" } })
         .condition(Expr::field("settings.theme").is_none())
-        .returning(Return::Diff)
+        .returning(Returning::Diff)
         .timeout(Duration::from_secs(10))
 }
 
@@ -226,7 +228,7 @@ async fn only_returns_one_record_impl() -> TestResult {
     let update = Update::new(person(2))
         .only()
         .set("name", "Two")
-        .returning(Return::value(Expr::field("name")));
+        .returning(Returning::value(Expr::field("name")));
     assert_eq!(
         update.clone().build()?.sql(),
         "UPDATE ONLY $qb_0 SET name = $qb_1 RETURN VALUE name"
@@ -252,7 +254,7 @@ async fn several_targets_update_each_one_impl() -> TestResult {
         Target::from(person(3)),
     ])
     .set("marked", true)
-    .returning(Return::value(Expr::field("n")));
+    .returning(Returning::value(Expr::field("n")));
     assert_eq!(
         update.clone().build()?.sql(),
         "UPDATE $qb_0, `user-archive`, $qb_1 SET marked = $qb_2 RETURN VALUE n"
@@ -277,7 +279,7 @@ async fn with_index_with_noindex_and_where_run_impl() -> TestResult {
         .with_index(["idx_n"])
         .set("big", true)
         .condition(Expr::field("n").gt(55_i64))
-        .returning(Return::value(Expr::field("n")));
+        .returning(Returning::value(Expr::field("n")));
     assert_eq!(
         update.clone().build()?.sql(),
         "UPDATE person WITH INDEX idx_n SET big = $qb_0 WHERE n > $qb_1 RETURN VALUE n"
@@ -290,7 +292,7 @@ async fn with_index_with_noindex_and_where_run_impl() -> TestResult {
         .with_noindex()
         .set("small", true)
         .condition(Expr::field("n").lt(3_i64))
-        .returning(Return::value(Expr::field("n")));
+        .returning(Returning::value(Expr::field("n")));
     assert_eq!(
         update.clone().build()?.sql(),
         "UPDATE person WITH NOINDEX SET small = $qb_0 WHERE n < $qb_1 RETURN VALUE n"
@@ -314,23 +316,23 @@ async fn each_return_form_runs_impl() -> TestResult {
             .returning(returning)
     };
 
-    let none: Vec<Value> = execute(&db, update(Return::None)).await?.take(0)?;
+    let none: Vec<Value> = execute(&db, update(Returning::None)).await?.take(0)?;
     assert!(none.is_empty());
-    let null: Vec<Value> = execute(&db, update(Return::Null)).await?.take(0)?;
+    let null: Vec<Value> = execute(&db, update(Returning::Null)).await?.take(0)?;
     assert_eq!(null, vec![Value::Null]);
-    let diff: Vec<Value> = execute(&db, update(Return::Diff)).await?.take(0)?;
+    let diff: Vec<Value> = execute(&db, update(Returning::Diff)).await?.take(0)?;
     assert_eq!(diff.len(), 1);
-    let before: Vec<Value> = execute(&db, update(Return::Before)).await?.take(0)?;
-    let after: Vec<Value> = execute(&db, update(Return::After)).await?.take(0)?;
+    let before: Vec<Value> = execute(&db, update(Returning::Before)).await?.take(0)?;
+    let after: Vec<Value> = execute(&db, update(Returning::After)).await?.take(0)?;
     assert_eq!(before.len(), 1);
     assert_eq!(after.len(), 1);
-    let value: Vec<i64> = execute(&db, update(Return::value(Expr::field("n"))))
+    let value: Vec<i64> = execute(&db, update(Returning::value(Expr::field("n"))))
         .await?
         .take(0)?;
     assert_eq!(value, vec![7]);
     let fields: Vec<Value> = execute(
         &db,
-        update(Return::fields([
+        update(Returning::fields([
             Selection::field("n").alias("count"),
             Selection::field("name"),
         ])),
@@ -385,10 +387,10 @@ async fn a_nested_update_runs_as_a_value_impl() -> TestResult {
     let db = seeded().await?;
     let nested = Update::new(person(2))
         .set("name", "Two")
-        .returning(Return::value(Expr::field("name")));
+        .returning(Returning::value(Expr::field("name")));
     let update = Update::new(person(1))
         .set("copied", nested)
-        .returning(Return::value(Expr::field("copied")));
+        .returning(Returning::value(Expr::field("copied")));
     assert_eq!(
         update.clone().build()?.sql(),
         "UPDATE $qb_0 SET copied = (UPDATE $qb_1 SET name = $qb_2 RETURN VALUE name) \
@@ -429,7 +431,7 @@ fn an_update_where_with_a_subquery_two_deep_changes_only_the_comments_of_banned_
         let query = Update::new("comment")
             .set("hidden", true)
             .condition(Expr::field("post").is_in(posts))
-            .returning(Return::value(Expr::field("id")))
+            .returning(Returning::value(Expr::field("id")))
             .build()?;
         assert_eq!(
             query.sql(),
@@ -490,7 +492,7 @@ fn functions_in_set_and_where_with_or_over_and_change_exactly_the_matching_rows(
                     .eq("banned")
                     .and(Expr::field("last_seen").is_none())),
             )
-            .returning(Return::value(Expr::field("id")))
+            .returning(Returning::value(Expr::field("id")))
             .build()?;
         assert_eq!(
             query.sql(),
@@ -539,7 +541,7 @@ fn an_or_inside_an_and_renders_in_parentheses_and_changes_exactly_the_matching_r
                     .or(Expr::field("status").eq("banned"))
                     .and(Expr::function("type::is_none", [Expr::field("last_seen")])),
             )
-            .returning(Return::value(Expr::field("id")))
+            .returning(Returning::value(Expr::field("id")))
             .build()?;
         assert_eq!(
             query.sql(),
