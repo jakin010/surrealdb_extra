@@ -29,15 +29,17 @@ use crate::types::{SurrealValue, Table, ToSql, Value};
 /// | `Expr::field("age").gte(18).and(Expr::field("active"))` | `age >= $qb_0 AND active` |
 /// | `Expr::field("price") * Expr::field("quantity") + 5` | `price * quantity + $qb_0` |
 /// | `!Expr::field("active")` | `!active` |
+/// | `Expr::field("nickname").nullish_or(Expr::field("name"))` | `nickname ?? name` |
 ///
-/// Operators are methods (`eq`, `contains`, `and`...) and the Rust
-/// operators `+`, `-`, `*`, `/` and `!`. The expression tree decides the
-/// grouping, never the order of the calls: the text gets parentheses where
-/// SurrealDB's precedence would read it differently, such as
-/// `(a OR b) AND c`, and around a comparison inside another comparison,
-/// `(a = b) = c`, which SurrealDB rejects bare. SurrealQL has no `NOT`
-/// keyword: `!` renders `!active`, or `!(a AND b)` for an operator
-/// expression. `1 + expr` can't be written in Rust; write
+/// Operators are methods (`eq`, `contains`, `and`, `nullish_or`...) and
+/// the Rust operators `+`, `-`, `*`, `/` and `!`. The expression tree
+/// decides the grouping, never the order of the calls: the text gets
+/// parentheses where SurrealDB's precedence would read it differently, such
+/// as `(a OR b) AND c`, and around a comparison inside another comparison,
+/// `(a = b) = c`, which SurrealDB rejects bare. `??` and `?:` bind looser
+/// than `OR`, and one inside the other is grouped: `(a ?? b) ?: c`.
+/// SurrealQL has no `NOT` keyword: `!` renders `!active`, or `!(a AND b)`
+/// for an operator expression. `1 + expr` can't be written in Rust; write
 /// `Expr::value(1) + expr`.
 ///
 /// `NONE` and `NULL` are written as keywords, never bound: a value that
@@ -396,6 +398,47 @@ impl Expr {
         self.binary(Operator::Or, other)
     }
 
+    /// `self ?? other`: `self`, or `other` when `self` is `NONE` or `NULL`.
+    ///
+    /// It binds looser than every other operator, `OR` too: `a OR b ?? c`
+    /// means `(a OR b) ?? c`. A chain renders flat, `a ?? b ?? c`; a mix
+    /// with `?:` is grouped, `(a ?? b) ?: c`.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::Expr;
+    ///
+    /// let secret = Expr::field("recovery_key_secret").nullish_or(1).build()?;
+    /// assert_eq!(secret.sql(), "recovery_key_secret ?? $qb_0");
+    /// let grouped = Expr::field("a").nullish_or(Expr::field("b")).eq(1).build()?;
+    /// assert_eq!(grouped.sql(), "(a ?? b) = $qb_0");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    #[must_use]
+    pub fn nullish_or(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::NullishOr, other)
+    }
+
+    /// `self ?: other`: `self`, or `other` when `self` is falsy: `NONE`,
+    /// `NULL`, `false`, `0`, `''`, `[]` or `{}`.
+    ///
+    /// It binds as [`nullish_or`](Self::nullish_or) does, looser than `OR`:
+    /// a chain renders flat, `a ?: b ?: c`, and a mix with `??` is grouped.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::Expr;
+    ///
+    /// let name = Expr::field("nickname")
+    ///     .truthy_or(Expr::field("name"))
+    ///     .truthy_or("anonymous")
+    ///     .build()?;
+    /// assert_eq!(name.sql(), "nickname ?: name ?: $qb_0");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    #[must_use]
+    pub fn truthy_or(self, other: impl IntoExpr) -> Self {
+        self.binary(Operator::TruthyOr, other)
+    }
+
     /// `self IS NONE`: the value is absent.
     #[must_use]
     pub fn is_none(self) -> Self {
@@ -649,6 +692,7 @@ impl Expr {
         };
         operator.level() < parent.level()
             || (operator.is_comparison() && parent.is_comparison())
+            || operator.mixes_with(parent)
             || (is_right
                 && operator.level() == parent.level()
                 && !(operator == parent && parent.chains_flat()))
@@ -1390,6 +1434,74 @@ mod tests {
             ((a() + b()).part("x").index(1), "(a + b).x[1]"),
             ((a() + b()).part("x").eq(c()), "(a + b).x = c"),
         ]);
+    }
+
+    #[test]
+    fn nullish_or_and_truthy_or_render_their_operators() {
+        let query = built(&Expr::field("recovery_key_secret").nullish_or(1_i64)).unwrap();
+        assert_eq!(query.sql(), "recovery_key_secret ?? $qb_0");
+        assert_eq!(query.variables().get("qb_0"), Some(&1_i64.into_value()));
+        assert_all_unbound(vec![
+            (a().nullish_or(b()), "a ?? b"),
+            (a().truthy_or(b()), "a ?: b"),
+        ]);
+    }
+
+    #[test]
+    fn nullish_or_and_truthy_or_bind_looser_than_or() {
+        assert_all_unbound(vec![
+            (a().or(b()).nullish_or(c()), "a OR b ?? c"),
+            (a().or(b().nullish_or(c())), "a OR (b ?? c)"),
+            (a().nullish_or(b()).or(c()), "(a ?? b) OR c"),
+            (a().nullish_or(b().or(c())), "a ?? b OR c"),
+            (a().and(b()).truthy_or(c()), "a AND b ?: c"),
+            (a().truthy_or(b()).and(c()), "(a ?: b) AND c"),
+            (c().and(a().truthy_or(b())), "c AND (a ?: b)"),
+        ]);
+    }
+
+    #[test]
+    fn chains_of_nullish_or_or_truthy_or_render_flat_whichever_side_nests() {
+        assert_all_unbound(vec![
+            (a().nullish_or(b()).nullish_or(c()), "a ?? b ?? c"),
+            (a().nullish_or(b().nullish_or(c())), "a ?? b ?? c"),
+            (a().truthy_or(b()).truthy_or(c()), "a ?: b ?: c"),
+            (a().truthy_or(b().truthy_or(c())), "a ?: b ?: c"),
+        ]);
+    }
+
+    #[test]
+    fn a_mix_of_nullish_or_and_truthy_or_is_grouped_on_either_side() {
+        assert_all_unbound(vec![
+            (a().nullish_or(b()).truthy_or(c()), "(a ?? b) ?: c"),
+            (a().nullish_or(b().truthy_or(c())), "a ?? (b ?: c)"),
+            (a().truthy_or(b()).nullish_or(c()), "(a ?: b) ?? c"),
+            (a().truthy_or(b().nullish_or(c())), "a ?: (b ?? c)"),
+        ]);
+    }
+
+    #[test]
+    fn nullish_or_under_a_comparison_arithmetic_not_or_a_path_is_grouped() {
+        assert_all_unbound(vec![
+            (a().nullish_or(b()).eq(c()), "(a ?? b) = c"),
+            (c().eq(a().nullish_or(b())), "c = (a ?? b)"),
+            (a().eq(b()).nullish_or(c()), "a = b ?? c"),
+            (a().nullish_or(b()) + c(), "(a ?? b) + c"),
+            (c() + a().truthy_or(b()), "c + (a ?: b)"),
+            ((a() + b()).nullish_or(c()), "a + b ?? c"),
+            (!a().nullish_or(b()), "!(a ?? b)"),
+            ((!a()).nullish_or(b()), "!a ?? b"),
+            (a().nullish_or(b()).part("x"), "(a ?? b).x"),
+            (a().truthy_or(b()).index(0), "(a ?: b)[0]"),
+        ]);
+    }
+
+    #[test]
+    fn a_statement_starting_with_a_parameter_and_equals_under_nullish_or_is_grouped() {
+        let expr = Expr::param("x").eq(1_i64).nullish_or(2_i64);
+        assert_eq!(statement_sql(&expr), "($x = $qb_0 ?? $qb_1)");
+        let expr = Expr::param("x").nullish_or(2_i64);
+        assert_eq!(statement_sql(&expr), "$x ?? $qb_0");
     }
 
     #[test]

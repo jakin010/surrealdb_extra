@@ -1015,3 +1015,302 @@ fn an_object_as_a_block_or_top_level_statement_renders_bare_and_returns_the_obje
         Ok(())
     });
 }
+
+// F-002/R-41, AC-15
+
+/// An operand of the `??`/`?:` oracle, with SurrealDB's meaning of nullish
+/// and truthy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Operand {
+    None,
+    Null,
+    Int(i64),
+    Bool(bool),
+    Text(&'static str),
+}
+
+impl Operand {
+    const ALL: [Self; 9] = [
+        Self::None,
+        Self::Null,
+        Self::Int(0),
+        Self::Int(3),
+        Self::Int(-2),
+        Self::Bool(false),
+        Self::Bool(true),
+        Self::Text(""),
+        Self::Text("x"),
+    ];
+
+    fn expr(self) -> Expr {
+        match self {
+            Self::None => Expr::none(),
+            Self::Null => Expr::null(),
+            Self::Int(n) => Expr::inline(n),
+            Self::Bool(b) => Expr::inline(b),
+            Self::Text(s) => Expr::inline(s),
+        }
+    }
+
+    fn sql(self) -> String {
+        match self {
+            Self::None => "NONE".to_owned(),
+            Self::Null => "NULL".to_owned(),
+            Self::Int(n) => n.to_string(),
+            Self::Bool(b) => b.to_string(),
+            Self::Text(s) => format!("'{s}'"),
+        }
+    }
+
+    fn value(self) -> Value {
+        match self {
+            Self::None => Value::None,
+            Self::Null => Value::Null,
+            Self::Int(n) => n.into_value(),
+            Self::Bool(b) => b.into_value(),
+            Self::Text(s) => s.into_value(),
+        }
+    }
+
+    fn is_nullish(self) -> bool {
+        matches!(self, Self::None | Self::Null)
+    }
+
+    fn is_truthy(self) -> bool {
+        match self {
+            Self::None | Self::Null => false,
+            Self::Int(n) => n != 0,
+            Self::Bool(b) => b,
+            Self::Text(s) => !s.is_empty(),
+        }
+    }
+
+    fn nullish_or(self, other: Self) -> Self {
+        if self.is_nullish() { other } else { self }
+    }
+
+    fn truthy_or(self, other: Self) -> Self {
+        if self.is_truthy() { self } else { other }
+    }
+
+    fn or(self, other: Self) -> Self {
+        self.truthy_or(other)
+    }
+
+    fn and(self, other: Self) -> Self {
+        if self.is_truthy() { other } else { self }
+    }
+}
+
+/// One shape of the oracle: how to build it, its text with `{a}`, `{b}`
+/// and `{c}` for the operands, and what Rust computes.
+struct Shape {
+    build: fn(Expr, Expr, Expr) -> Expr,
+    text: &'static str,
+    compute: fn(Operand, Operand, Operand) -> Value,
+}
+
+fn shapes() -> Vec<Shape> {
+    use Operand as O;
+    vec![
+        Shape {
+            build: |a, b, c| a.or(b).nullish_or(c),
+            text: "{a} OR {b} ?? {c}",
+            compute: |a, b, c| O::value(a.or(b).nullish_or(c)),
+        },
+        Shape {
+            build: |a, b, c| a.or(b.nullish_or(c)),
+            text: "{a} OR ({b} ?? {c})",
+            compute: |a, b, c| O::value(a.or(b.nullish_or(c))),
+        },
+        Shape {
+            build: |a, b, c| a.nullish_or(b).or(c),
+            text: "({a} ?? {b}) OR {c}",
+            compute: |a, b, c| O::value(a.nullish_or(b).or(c)),
+        },
+        Shape {
+            build: |a, b, c| a.nullish_or(b.or(c)),
+            text: "{a} ?? {b} OR {c}",
+            compute: |a, b, c| O::value(a.nullish_or(b.or(c))),
+        },
+        Shape {
+            build: |a, b, c| a.truthy_or(b).and(c),
+            text: "({a} ?: {b}) AND {c}",
+            compute: |a, b, c| O::value(a.truthy_or(b).and(c)),
+        },
+        Shape {
+            build: |a, b, c| a.and(b).truthy_or(c),
+            text: "{a} AND {b} ?: {c}",
+            compute: |a, b, c| O::value(a.and(b).truthy_or(c)),
+        },
+        Shape {
+            build: |a, b, c| a.nullish_or(b).nullish_or(c),
+            text: "{a} ?? {b} ?? {c}",
+            compute: |a, b, c| O::value(a.nullish_or(b).nullish_or(c)),
+        },
+        Shape {
+            build: |a, b, c| a.truthy_or(b.truthy_or(c)),
+            text: "{a} ?: {b} ?: {c}",
+            compute: |a, b, c| O::value(a.truthy_or(b.truthy_or(c))),
+        },
+        Shape {
+            build: |a, b, c| a.nullish_or(b).truthy_or(c),
+            text: "({a} ?? {b}) ?: {c}",
+            compute: |a, b, c| O::value(a.nullish_or(b).truthy_or(c)),
+        },
+        Shape {
+            build: |a, b, c| a.nullish_or(b.truthy_or(c)),
+            text: "{a} ?? ({b} ?: {c})",
+            compute: |a, b, c| O::value(a.nullish_or(b.truthy_or(c))),
+        },
+        Shape {
+            build: |a, b, c| a.truthy_or(b).nullish_or(c),
+            text: "({a} ?: {b}) ?? {c}",
+            compute: |a, b, c| O::value(a.truthy_or(b).nullish_or(c)),
+        },
+        Shape {
+            build: |a, b, c| a.truthy_or(b.nullish_or(c)),
+            text: "{a} ?: ({b} ?? {c})",
+            compute: |a, b, c| O::value(a.truthy_or(b.nullish_or(c))),
+        },
+        Shape {
+            build: |a, b, c| a.nullish_or(b).eq(c),
+            text: "({a} ?? {b}) = {c}",
+            compute: |a, b, c| (a.nullish_or(b) == c).into_value(),
+        },
+        Shape {
+            build: |a, b, c| a.nullish_or(b.eq(c)),
+            text: "{a} ?? {b} = {c}",
+            compute: |a, b, c| O::value(a.nullish_or(O::Bool(b == c))),
+        },
+        Shape {
+            build: |a, b, _| !a.nullish_or(b),
+            text: "!({a} ?? {b})",
+            compute: |a, b, _| (!a.nullish_or(b).is_truthy()).into_value(),
+        },
+        Shape {
+            build: |a, b, _| (!a).nullish_or(b),
+            text: "!{a} ?? {b}",
+            compute: |a, _, _| (!a.is_truthy()).into_value(),
+        },
+    ]
+}
+
+/// Rust computes each shape for every triple of operands, and embedded
+/// SurrealDB must agree on the value; the text must be the shape's.
+#[test]
+fn nullish_or_and_truthy_or_return_what_rust_computes_for_the_same_grouping() {
+    run(async {
+        let db = fresh().await?;
+        let shapes = shapes();
+        for a in Operand::ALL {
+            for b in Operand::ALL {
+                for c in Operand::ALL {
+                    let exprs = shapes
+                        .iter()
+                        .map(|shape| (shape.build)(a.expr(), b.expr(), c.expr()));
+                    let texts: Vec<String> = shapes
+                        .iter()
+                        .map(|shape| {
+                            shape
+                                .text
+                                .replace("{a}", &a.sql())
+                                .replace("{b}", &b.sql())
+                                .replace("{c}", &c.sql())
+                        })
+                        .collect();
+                    let expected: Vec<Value> = shapes
+                        .iter()
+                        .map(|shape| (shape.compute)(a, b, c))
+                        .collect();
+                    let query = Expr::array(exprs).build()?;
+                    assert_eq!(query.sql(), format!("[{}]", texts.join(", ")));
+                    let values: Vec<Value> = fetch(&db, query).await?;
+                    for ((text, value), expected) in texts.iter().zip(&values).zip(&expected) {
+                        assert_eq!(value, expected, "{text}");
+                    }
+                    assert_eq!(values.len(), expected.len());
+                }
+            }
+        }
+        Ok(())
+    });
+}
+
+/// Rust computes `(a ?? b) + c` and `a + b ?? c` on numbers and the
+/// database must agree.
+#[test]
+fn nullish_or_under_plus_returns_what_rust_computes() {
+    run(async {
+        let db = fresh().await?;
+        let operands = [None, Some(0_i64), Some(4)];
+        for a in operands {
+            for b in [0_i64, 5] {
+                let expr = Expr::inline(a).nullish_or(Expr::inline(b)) + Expr::inline(10_i64);
+                let query = expr.build()?;
+                let sql = query.sql().to_owned();
+                let value: Value = fetch(&db, query).await?;
+                let a_text = a.map_or("NONE".to_owned(), |n| n.to_string());
+                assert_eq!(sql, format!("({a_text} ?? {b}) + 10"));
+                assert_eq!(value, int(a.unwrap_or(b) + 10), "{sql}");
+            }
+            if let Some(a) = a {
+                let expr = (Expr::inline(a) + Expr::inline(1_i64)).nullish_or(Expr::inline(7_i64));
+                let query = expr.build()?;
+                assert_eq!(query.sql(), format!("{a} + 1 ?? 7"));
+                let value: Value = fetch(&db, query).await?;
+                assert_eq!(value, int(a + 1));
+            }
+        }
+        Ok(())
+    });
+}
+
+/// The spec's example renders exactly and runs: the field's value when it
+/// is set, the fallback when it is absent.
+#[test]
+fn the_nullish_or_example_renders_exactly_and_runs() {
+    run(async {
+        let db = fresh().await?;
+        db.query("CREATE k:1 SET recovery_key_secret = 'kept'; CREATE k:2;")
+            .await?
+            .check()?;
+        let expr = Expr::field("recovery_key_secret").nullish_or(1_i64);
+        assert_eq!(expr.clone().build()?.sql(), "recovery_key_secret ?? $qb_0");
+        let query = Select::value(expr)
+            .from("k")
+            .order(Order::by("id"))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "SELECT VALUE recovery_key_secret ?? $qb_0 FROM k ORDER BY id"
+        );
+        let values: Vec<Value> = fetch(&db, query).await?;
+        assert_eq!(values, vec![text("kept"), int(1)]);
+        Ok(())
+    });
+}
+
+/// A `??` expression as a path base is grouped, and the path reads the
+/// chosen value.
+#[test]
+fn a_nullish_or_path_base_is_grouped_and_reads_the_chosen_value() {
+    run(async {
+        let db = seeded().await?;
+        let value = value_of(
+            &db,
+            Expr::none().nullish_or(Expr::field("obj")).part("x"),
+            "(NONE ?? obj).x",
+        )
+        .await?;
+        assert_eq!(value, int(1));
+        let value = value_of(
+            &db,
+            Expr::field("obj").truthy_or(Expr::none()).part("x"),
+            "(obj ?: NONE).x",
+        )
+        .await?;
+        assert_eq!(value, int(1));
+        Ok(())
+    });
+}
