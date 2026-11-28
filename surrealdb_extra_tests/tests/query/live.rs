@@ -87,6 +87,38 @@ fn a_live_query_streams_a_created_record_and_kill_ends_it() {
 }
 
 #[test]
+fn kill_of_a_parameter_ends_the_live_query() {
+    run(async {
+        let db = with_person_table().await?;
+        let mut response = Live::all().from("person").db(&db)?.await?;
+        let mut stream = response.stream::<Notification<Value>>(0)?;
+
+        db.query("CREATE person:tobie;").await?.check()?;
+        let notification = next_notification(&mut stream).await?;
+        assert_eq!(notification.action, Action::Create);
+
+        let kill = Kill::param("id").build()?;
+        assert_eq!(kill.sql(), "KILL $id");
+        assert!(kill.variables().is_empty());
+        Kill::param("id")
+            .db(&db)?
+            .bind(("id", notification.query_id))
+            .await?
+            .check()?;
+
+        db.query("CREATE person:jaime;").await?.check()?;
+        match tokio::time::timeout(Duration::from_millis(500), stream.next()).await {
+            Err(_) | Ok(None) => {}
+            Ok(Some(after)) => {
+                let after = after?;
+                assert_eq!(after.action, Action::Killed, "{after:?}");
+            }
+        }
+        Ok(())
+    });
+}
+
+#[test]
 fn a_live_query_streams_create_update_and_delete_in_order() {
     run(async {
         let db = with_person_table().await?;
