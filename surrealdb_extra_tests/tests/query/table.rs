@@ -125,6 +125,47 @@ fn a_record_shortcut_takes_any_record_id_key() {
 }
 
 #[test]
+fn a_record_shortcut_takes_a_uuid_crate_uuid() {
+    let uuid = uuid::Uuid::new_v4();
+    let expected = RecordId::new("person", surrealdb::types::Uuid::from(uuid));
+    assert_eq!(Person::create_record_id(uuid), expected);
+    for query in [
+        Person::create_record(uuid).build().unwrap(),
+        Person::update_record(uuid).build().unwrap(),
+        Person::delete_record(uuid).build().unwrap(),
+    ] {
+        assert_eq!(
+            query.variables().get("qb_0"),
+            Some(&expected.clone().into_value())
+        );
+    }
+}
+
+#[test]
+fn the_database_creates_a_record_with_a_uuid_key() {
+    run(async {
+        let db = fresh().await?;
+        let uuid = uuid::Uuid::new_v4();
+
+        let created: Vec<Value> = fetch(&db, Person::create_record(uuid).build()?).await?;
+        assert_eq!(created.len(), 1);
+        let ids: Vec<RecordId> =
+            fetch(&db, Person::select_value(Field::new("id")).build()?).await?;
+        assert_eq!(
+            ids,
+            [RecordId::new("person", surrealdb::types::Uuid::from(uuid))]
+        );
+        let key_is_uuid: bool = select_value(
+            &db,
+            "RETURN (SELECT VALUE record::id(id) FROM ONLY person LIMIT 1).is_uuid()",
+        )
+        .await?;
+        assert!(key_is_uuid);
+        Ok(())
+    });
+}
+
+#[test]
 fn the_shortcuts_equal_the_builders_they_stand_for() {
     let fields: SelectFields = Select::fields(["name"]);
     assert_eq!(

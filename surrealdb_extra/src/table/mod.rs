@@ -22,7 +22,9 @@
 //! assert_eq!(Person::TABLE_NAME, "people");
 //! ```
 
+mod into_record_key;
 mod table;
 
+pub use into_record_key::IntoRecordKey;
 pub use surrealdb_extra_derive::Table;
 pub use table::Table;

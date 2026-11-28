@@ -1,6 +1,7 @@
+use super::IntoRecordKey;
 #[cfg(feature = "query")]
 use crate::query::{Create, Delete, IntoExpr, NoData, Select, Selection, Update};
-use crate::types::{RecordId, RecordIdKey};
+use crate::types::RecordId;
 
 /// A database table. Derive it with `#[derive(Table)]`.
 ///
@@ -33,8 +34,24 @@ pub trait Table {
     const TABLE_NAME: &'static str;
 
     /// Creates a record ID in this table, e.g. `user:abc`.
-    fn create_record_id(id: impl Into<RecordIdKey>) -> RecordId {
-        RecordId::new(Self::TABLE_NAME, id)
+    ///
+    /// The key is any [`IntoRecordKey`]: a `&str`, `String`, `i64`,
+    /// `uuid::Uuid`, or any other type [`RecordIdKey`](crate::types::RecordIdKey)
+    /// converts from.
+    ///
+    /// ```
+    /// use surrealdb_extra::table::Table;
+    /// use surrealdb_extra::types::RecordId;
+    ///
+    /// #[derive(Table)]
+    /// #[table(name = "person")]
+    /// struct Person;
+    ///
+    /// assert_eq!(Person::create_record_id("tobie"), RecordId::new("person", "tobie"));
+    /// assert_eq!(Person::create_record_id(42), RecordId::new("person", 42));
+    /// ```
+    fn create_record_id(id: impl IntoRecordKey) -> RecordId {
+        RecordId::new(Self::TABLE_NAME, id.into_record_key())
     }
 
     /// Selects a list of fields from this table: `SELECT a, b FROM person`.
@@ -108,8 +125,10 @@ pub trait Table {
     /// `$qb_0` bound to the record ID.
     ///
     /// The same as [`Create::new`]`(Self::create_record_id(id))`.
+    /// The key is any [`IntoRecordKey`], as for
+    /// [`create_record_id`](Table::create_record_id).
     #[cfg(feature = "query")]
-    fn create_record(id: impl Into<RecordIdKey>) -> Create<NoData> {
+    fn create_record(id: impl IntoRecordKey) -> Create<NoData> {
         Create::new(Self::create_record_id(id))
     }
 
@@ -125,8 +144,10 @@ pub trait Table {
     /// `$qb_0` bound to the record ID.
     ///
     /// The same as [`Update::new`]`(Self::create_record_id(id))`.
+    /// The key is any [`IntoRecordKey`], as for
+    /// [`create_record_id`](Table::create_record_id).
     #[cfg(feature = "query")]
-    fn update_record(id: impl Into<RecordIdKey>) -> Update<NoData> {
+    fn update_record(id: impl IntoRecordKey) -> Update<NoData> {
         Update::new(Self::create_record_id(id))
     }
 
@@ -142,6 +163,8 @@ pub trait Table {
     /// `$qb_0` bound to the record ID.
     ///
     /// The same as [`Delete::new`]`(Self::create_record_id(id))`.
+    /// The key is any [`IntoRecordKey`], as for
+    /// [`create_record_id`](Table::create_record_id).
     ///
     /// ```
     /// use surrealdb_extra::table::Table;
@@ -160,7 +183,7 @@ pub trait Table {
     /// # Ok::<(), surrealdb_extra::query::QueryError>(())
     /// ```
     #[cfg(feature = "query")]
-    fn delete_record(id: impl Into<RecordIdKey>) -> Delete {
+    fn delete_record(id: impl IntoRecordKey) -> Delete {
         Delete::new(Self::create_record_id(id))
     }
 }
