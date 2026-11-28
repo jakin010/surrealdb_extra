@@ -1,11 +1,19 @@
 use super::QueryError;
 use super::sql_writer::SqlWriter;
 
-/// A statement that `statement(..)` adds to a batch or a transaction.
+/// A statement that can sit anywhere a statement goes: in a
+/// [`Block`](crate::query::Block), an `IF` branch, a subquery, a batch or a
+/// transaction.
 ///
 /// These types implement it: `Select`, `Create<D>`, `Update<D>`, `Delete`,
 /// `Let`, `If`, `IfElse`, `Throw`, `Expr` and `Raw`. `Transaction` and
 /// `Batch` don't, so neither nests inside the other.
+///
+/// Every `Statement` is also a
+/// [`TopLevelStatement`](crate::query::TopLevelStatement), which is what a
+/// [`Batch`](crate::query::Batch) and a transaction take. A
+/// `TopLevelStatement` that is not a `Statement` goes only at the top level
+/// of a query, never in a block or a subquery.
 ///
 /// The trait is sealed: only this crate implements it.
 ///

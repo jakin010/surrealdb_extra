@@ -78,6 +78,7 @@ mod select;
 mod sql_writer;
 mod statement;
 mod throw;
+mod top_level_statement;
 mod transaction;
 mod update;
 
@@ -94,6 +95,7 @@ pub use query_error::QueryError;
 pub use select::{Select, SelectFields};
 pub use statement::Statement;
 pub use throw::Throw;
+pub use top_level_statement::TopLevelStatement;
 pub use transaction::{OpenTransaction, Transaction};
 pub use update::Update;
 

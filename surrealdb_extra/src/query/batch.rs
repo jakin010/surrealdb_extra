@@ -1,10 +1,10 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::query::expr::NestedStatement;
 use crate::query::sql_writer::SqlWriter;
-use crate::query::statement::sealed::Sealed;
-use crate::query::{Query, QueryError, Statement};
+use crate::query::top_level_statement::BatchStatement;
+use crate::query::top_level_statement::sealed::Sealed;
+use crate::query::{Query, QueryError, TopLevelStatement};
 
 /// Several statements sent as one query, without a transaction: renders
 /// each statement followed by `;`, joined by one space.
@@ -21,8 +21,9 @@ use crate::query::{Query, QueryError, Statement};
 /// queries chained on one SDK call bind one value over the other. A batch is
 /// the safe way to send several builders in one query.
 ///
-/// A `Batch` is not a [`Statement`]: it can't sit inside another batch, a
-/// transaction or a block.
+/// A `Batch` is not a [`TopLevelStatement`] or a
+/// [`Statement`](crate::query::Statement): it can't sit inside another batch,
+/// a transaction or a block.
 ///
 /// `Debug` prints each bound value as `<redacted>`.
 ///
@@ -48,7 +49,7 @@ use crate::query::{Query, QueryError, Statement};
 /// ```
 #[derive(Clone, Default)]
 pub struct Batch {
-    statements: Vec<Arc<dyn NestedStatement>>,
+    statements: Vec<Arc<dyn BatchStatement>>,
 }
 
 impl Batch {
@@ -61,7 +62,7 @@ impl Batch {
     /// Adds a statement after the ones already in the batch.
     #[must_use]
     pub fn statement(
-        mut self, statement: impl Statement + fmt::Debug + Send + Sync + 'static,
+        mut self, statement: impl TopLevelStatement + fmt::Debug + Send + Sync + 'static,
     ) -> Self {
         self.statements.push(Arc::new(statement));
         self

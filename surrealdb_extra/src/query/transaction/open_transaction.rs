@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use super::Transaction;
 use super::transaction::TransactionEnd;
-use crate::query::Statement;
-use crate::query::expr::NestedStatement;
+use crate::query::TopLevelStatement;
+use crate::query::top_level_statement::BatchStatement;
 
 /// A transaction that is not ended yet, from
 /// [`Transaction::begin`](Transaction::begin).
@@ -16,7 +16,7 @@ use crate::query::expr::NestedStatement;
 /// `Debug` prints each bound value as `<redacted>`.
 #[derive(Clone)]
 pub struct OpenTransaction {
-    statements: Vec<Arc<dyn NestedStatement>>,
+    statements: Vec<Arc<dyn BatchStatement>>,
 }
 
 impl OpenTransaction {
@@ -29,7 +29,7 @@ impl OpenTransaction {
     /// Adds a statement after the ones already in the transaction.
     #[must_use]
     pub fn statement(
-        mut self, statement: impl Statement + fmt::Debug + Send + Sync + 'static,
+        mut self, statement: impl TopLevelStatement + fmt::Debug + Send + Sync + 'static,
     ) -> Self {
         self.statements.push(Arc::new(statement));
         self

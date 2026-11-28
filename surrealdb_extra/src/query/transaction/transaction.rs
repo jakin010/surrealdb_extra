@@ -2,9 +2,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::OpenTransaction;
-use crate::query::expr::NestedStatement;
 use crate::query::sql_writer::SqlWriter;
-use crate::query::statement::sealed::Sealed;
+use crate::query::top_level_statement::BatchStatement;
+use crate::query::top_level_statement::sealed::Sealed;
 use crate::query::{Query, QueryError};
 
 /// A transaction ended by `COMMIT` or `CANCEL`: renders
@@ -16,8 +16,10 @@ use crate::query::{Query, QueryError};
 /// them. The statements share one variable numbering, and an empty
 /// transaction renders `BEGIN TRANSACTION; COMMIT TRANSACTION;`.
 ///
-/// A `Transaction` is not a [`Statement`](crate::query::Statement): it
-/// can't sit inside another transaction, a batch or a block.
+/// A `Transaction` is not a
+/// [`TopLevelStatement`](crate::query::TopLevelStatement) or a
+/// [`Statement`](crate::query::Statement): it can't sit inside another
+/// transaction, a batch or a block.
 ///
 /// # Results
 ///
@@ -52,7 +54,7 @@ use crate::query::{Query, QueryError};
 /// ```
 #[derive(Clone)]
 pub struct Transaction {
-    statements: Vec<Arc<dyn NestedStatement>>,
+    statements: Vec<Arc<dyn BatchStatement>>,
     end: TransactionEnd,
 }
 
@@ -79,7 +81,7 @@ impl Transaction {
         OpenTransaction::new()
     }
 
-    pub(super) fn new(statements: Vec<Arc<dyn NestedStatement>>, end: TransactionEnd) -> Self {
+    pub(super) fn new(statements: Vec<Arc<dyn BatchStatement>>, end: TransactionEnd) -> Self {
         Self { statements, end }
     }
 
