@@ -2,7 +2,7 @@ use std::fmt;
 
 use super::SelectFields;
 use super::select_fields::Projection;
-use crate::query::clause::{Explain, IndexHint};
+use crate::query::clause::{Explain, IndexHint, OrderBy};
 use crate::query::redacted::Redacted;
 use crate::query::sql_writer::SqlWriter;
 use crate::query::statement::sealed::Sealed;
@@ -83,12 +83,6 @@ pub struct Select {
     for_update: bool,
     tempfiles: bool,
     explain: Option<Explain>,
-}
-
-#[derive(Clone, Debug)]
-enum OrderBy {
-    Random,
-    By(Vec<Order>),
 }
 
 impl Select {
@@ -204,10 +198,9 @@ impl Select {
     /// calls, and replaces [`order_random`](Self::order_random).
     #[must_use]
     pub fn order(mut self, order: Order) -> Self {
-        match &mut self.order {
-            Some(OrderBy::By(orders)) => orders.push(order),
-            _ => self.order = Some(OrderBy::By(vec![order])),
-        }
+        self.order
+            .get_or_insert_with(|| OrderBy::By(Vec::new()))
+            .push(order);
         self
     }
 
@@ -329,23 +322,6 @@ impl Select {
         list.get_or_insert_with(Vec::new)
             .extend(fields.into_iter().map(Into::into));
     }
-
-    fn render_order(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
-        match &self.order {
-            None => {}
-            Some(OrderBy::Random) => writer.push_str(" ORDER BY RAND()"),
-            Some(OrderBy::By(orders)) => {
-                writer.push_str(" ORDER BY ");
-                for (position, order) in orders.iter().enumerate() {
-                    if position > 0 {
-                        writer.push_str(", ");
-                    }
-                    order.render(writer)?;
-                }
-            }
-        }
-        Ok(())
-    }
 }
 
 impl Sealed for Select {
@@ -378,7 +354,10 @@ impl Sealed for Select {
             writer.push_str(" ");
             group.render(writer)?;
         }
-        self.render_order(writer)?;
+        if let Some(order) = &self.order {
+            writer.push_str(" ");
+            order.render(writer)?;
+        }
         if let Some(limit) = self.limit {
             writer.push_str(&format!(" LIMIT {limit}"));
         }
