@@ -477,10 +477,13 @@ fn live_and_kill_run_in_a_batch_beside_other_statements() {
             "CREATE $qb_0; LIVE SELECT * FROM person WHERE n > $qb_1; $qb_2;"
         );
         let db = fresh().await?;
-        let values = results(&db, live).await?;
-        assert_eq!(values.len(), 3);
-        assert_eq!(values[2], 1_i64.into_value());
-        let id = Uuid::from_value(values[1].clone())?;
+        // The SDK kills a live query when its response is dropped, so the
+        // response stays alive until the KILL has run.
+        let (sql, variables) = live.into_parts();
+        let mut live_response = db.query(sql).bind(variables).await?.check()?;
+        assert_eq!(live_response.num_statements(), 3);
+        assert_eq!(live_response.take::<Value>(2)?, 1_i64.into_value());
+        let id = Uuid::from_value(live_response.take::<Value>(1)?)?;
 
         let kill = Batch::new()
             .statement(Kill::new(id))
@@ -490,6 +493,7 @@ fn live_and_kill_run_in_a_batch_beside_other_statements() {
         assert_variables(&kill, &[id.into_value(), 2_i64.into_value()]);
         let values = results(&db, kill).await?;
         assert_eq!(values, vec![Value::None, 2_i64.into_value()]);
+        drop(live_response);
         Ok(())
     });
 }
