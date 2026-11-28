@@ -12,7 +12,8 @@
 //!   `BEGIN` ... `COMMIT` or `CANCEL`.
 //! - Expressions: [`Expr`] for fields, values, parameters, functions,
 //!   operators and subqueries; [`raw!`] and [`Raw`] for SurrealQL the
-//!   builders don't cover.
+//!   builders don't cover, with [`escape_name`] to quote a name in that
+//!   text as the builders do.
 //!
 //! Every builder's `build` returns a [`Query`], or the [`QueryError`] that
 //! names the first input that is wrong. The builders are `Clone`, `Send` and
@@ -102,6 +103,7 @@ pub use r#let::Let;
 pub use query::Query;
 pub use query_error::QueryError;
 pub use select::{Select, SelectFields};
+pub use sql_writer::escape_name;
 pub use statement::Statement;
 pub use throw::Throw;
 pub use top_level_statement::TopLevelStatement;

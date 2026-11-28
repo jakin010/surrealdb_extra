@@ -5,9 +5,6 @@ use crate::query::statement::sealed::Sealed;
 use crate::query::{BuildOptions, Expr, IntoExpr, Query, QueryError, Statement};
 use crate::types::{Kind, ToSql};
 
-/// The variables SurrealDB refuses to set: "'auth' is a protected variable".
-const PROTECTED_NAMES: [&str; 4] = ["access", "auth", "token", "session"];
-
 /// A `LET` statement: renders `LET $name = value`, or
 /// `LET $name: kind = value` with a kind.
 ///
@@ -105,23 +102,6 @@ impl Let {
     ) -> Result<surrealdb::method::Query<'_, C>, QueryError> {
         Ok(self.build()?.db(db))
     }
-
-    fn check_name(&self, writer: &SqlWriter) -> Result<(), QueryError> {
-        if self.name.is_empty() {
-            return Err(QueryError::EmptyName {
-                kind: "variable name",
-                input: String::new(),
-                clause: "let",
-            });
-        }
-        writer.check_reserved_prefix(&self.name)?;
-        if PROTECTED_NAMES.contains(&self.name.as_str()) {
-            return Err(QueryError::ProtectedVariable {
-                name: self.name.clone(),
-            });
-        }
-        Ok(())
-    }
 }
 
 impl Sealed for Let {
@@ -130,9 +110,8 @@ impl Sealed for Let {
         reason = "only this crate implements or calls it; outside the crate the trait can't be named"
     )]
     fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
-        self.check_name(writer)?;
         writer.push_str("LET ");
-        writer.push_let_name(&self.name)?;
+        writer.push_variable_name(&self.name, "let")?;
         if let Some(kind) = &self.kind {
             writer.push_str(": ");
             writer.push_str(&kind.to_sql());
@@ -158,6 +137,7 @@ impl fmt::Debug for Let {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query::sql_writer::PROTECTED_NAMES;
     use crate::query::{Create, Raw, Select};
     use crate::types::{RecordId, SurrealValue, Value};
 

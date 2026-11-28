@@ -52,7 +52,7 @@ impl Block {
         self
     }
 
-    pub(super) fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
+    pub(crate) fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
         if self.statements.is_empty() {
             writer.push_str("{}");
             return Ok(());

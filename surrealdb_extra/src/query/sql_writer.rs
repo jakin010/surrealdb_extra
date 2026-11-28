@@ -6,6 +6,9 @@ use crate::types::{Object, SurrealValue, ToSql, Value, Variables};
 /// The prefix of the variables the writer generates for bound values.
 pub(crate) const GENERATED_PREFIX: &str = "qb_";
 
+/// The variables SurrealDB refuses to set: "'auth' is a protected variable".
+pub(crate) const PROTECTED_NAMES: [&str; 4] = ["access", "auth", "token", "session"];
+
 /// Collects the SurrealQL text and the variables while a query renders.
 ///
 /// Every builder renders into one writer, subqueries included, so the
@@ -74,11 +77,7 @@ impl SqlWriter {
     /// it as that name, in backticks otherwise. The caller rejects an empty
     /// name first, naming the clause.
     pub(crate) fn push_name(&mut self, name: &str) {
-        if is_bare_name(name) {
-            self.sql.push_str(name);
-        } else {
-            self.push_backticked(name);
-        }
+        self.sql.push_str(&escape_name(name));
     }
 
     /// Writes `$name`, in backticks after the `$` unless it is an
@@ -89,15 +88,34 @@ impl SqlWriter {
         if is_identifier(name) {
             self.sql.push_str(name);
         } else {
-            self.push_backticked(name);
+            self.sql.push_str(&backticked(name));
         }
     }
 
-    /// Writes `$name` for a `LET` and remembers the name. A raw fragment
-    /// of the same query that binds it, before or after, makes the query
-    /// ambiguous: the binding and the `LET` both set it. The caller rejects
-    /// reserved names first, so every user-named variable is a raw binding.
-    pub(crate) fn push_let_name(&mut self, name: &str) -> Result<(), QueryError> {
+    /// Checks the name a `LET` or `FOR` sets, then writes `$name` and
+    /// remembers the name. It fails with [`QueryError::EmptyName`] naming
+    /// `clause` for an empty name, [`QueryError::ReservedPrefix`] for `qb_`
+    /// or the options' prefix, [`QueryError::ProtectedVariable`] for a name
+    /// SurrealDB refuses to set, and [`QueryError::LetShadowsBinding`] when
+    /// a raw fragment of the same query binds it, before or after: the
+    /// binding and the statement would both set it. Reserved names are
+    /// rejected first, so every user-named variable is a raw binding.
+    pub(crate) fn push_variable_name(
+        &mut self, name: &str, clause: &'static str,
+    ) -> Result<(), QueryError> {
+        if name.is_empty() {
+            return Err(QueryError::EmptyName {
+                kind: "variable name",
+                input: String::new(),
+                clause,
+            });
+        }
+        self.check_reserved_prefix(name)?;
+        if PROTECTED_NAMES.contains(&name) {
+            return Err(QueryError::ProtectedVariable {
+                name: name.to_string(),
+            });
+        }
         if self.variables.get(name).is_some() {
             return Err(QueryError::LetShadowsBinding {
                 name: name.to_string(),
@@ -218,17 +236,41 @@ impl SqlWriter {
     fn is_same_value(bound: &Value, value: &Value) -> bool {
         bound == value && bound.to_sql() == value.to_sql()
     }
+}
 
-    fn push_backticked(&mut self, name: &str) {
-        self.sql.push('`');
-        for character in name.chars() {
-            if matches!(character, '`' | '\\') {
-                self.sql.push('\\');
-            }
-            self.sql.push(character);
-        }
-        self.sql.push('`');
+/// Quotes a table, field or alias name as the builders write it: bare when
+/// SurrealQL reads it as that name, in backticks otherwise, with `` ` `` and
+/// `\` escaped.
+///
+/// For a name spliced into [`Raw`](crate::query::Raw) text. An empty name
+/// gives ``` `` ```, which SurrealDB rejects.
+///
+/// ```
+/// use surrealdb_extra::query::escape_name;
+///
+/// assert_eq!(escape_name("person"), "person");
+/// assert_eq!(escape_name("user-archive"), "`user-archive`");
+/// assert_eq!(escape_name("value"), "`value`");
+/// ```
+pub fn escape_name(name: &str) -> String {
+    if is_bare_name(name) {
+        name.to_string()
+    } else {
+        backticked(name)
     }
+}
+
+fn backticked(name: &str) -> String {
+    let mut quoted = String::with_capacity(name.len() + 2);
+    quoted.push('`');
+    for character in name.chars() {
+        if matches!(character, '`' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(character);
+    }
+    quoted.push('`');
+    quoted
 }
 
 /// Whether `text` matches `[A-Za-z_][A-Za-z0-9_]*`.
@@ -911,16 +953,16 @@ mod tests {
     #[test]
     fn a_let_name_renders_as_a_parameter() {
         let mut writer = SqlWriter::new();
-        writer.push_let_name("limit").unwrap();
+        writer.push_variable_name("limit", "let").unwrap();
         writer.push_str(" ");
-        writer.push_let_name("odd name").unwrap();
+        writer.push_variable_name("odd name", "let").unwrap();
         assert_eq!(writer.finish().sql(), "$limit $`odd name`");
     }
 
     #[test]
     fn binding_a_name_a_let_set_earlier_is_a_let_shadows_binding() {
         let mut writer = SqlWriter::new();
-        writer.push_let_name("x").unwrap();
+        writer.push_variable_name("x", "let").unwrap();
         assert_eq!(
             writer.bind("x", 1_i64).unwrap_err(),
             QueryError::LetShadowsBinding {
@@ -936,13 +978,103 @@ mod tests {
         let mut writer = SqlWriter::new();
         writer.bind("x", 1_i64).unwrap();
         assert_eq!(
-            writer.push_let_name("x").unwrap_err(),
+            writer.push_variable_name("x", "let").unwrap_err(),
             QueryError::LetShadowsBinding {
                 name: "x".to_string()
             }
         );
-        writer.push_let_name("y").unwrap();
-        writer.push_let_name("y").unwrap();
+        writer.push_variable_name("y", "let").unwrap();
+        writer.push_variable_name("y", "let").unwrap();
+    }
+
+    #[test]
+    fn a_for_name_that_is_empty_fails_naming_for() {
+        assert_eq!(
+            SqlWriter::new().push_variable_name("", "for").unwrap_err(),
+            QueryError::EmptyName {
+                kind: "variable name",
+                input: String::new(),
+                clause: "for",
+            }
+        );
+    }
+
+    #[test]
+    fn a_for_name_with_qb_or_the_set_prefix_is_reserved() {
+        assert_eq!(
+            SqlWriter::new()
+                .push_variable_name("qb_x", "for")
+                .unwrap_err(),
+            QueryError::ReservedPrefix {
+                name: "qb_x".to_string(),
+                prefix: "qb_".to_string(),
+            }
+        );
+        let mut prefixed = writer(BuildOptions::new().prefix("adult"));
+        assert_eq!(
+            prefixed.push_variable_name("adult_x", "for").unwrap_err(),
+            QueryError::ReservedPrefix {
+                name: "adult_x".to_string(),
+                prefix: "adult_".to_string(),
+            }
+        );
+        assert_eq!(
+            prefixed.push_variable_name("qb_x", "for").unwrap_err(),
+            QueryError::ReservedPrefix {
+                name: "qb_x".to_string(),
+                prefix: "qb_".to_string(),
+            }
+        );
+        prefixed.push_variable_name("adultx", "for").unwrap();
+    }
+
+    #[test]
+    fn each_protected_for_name_fails_naming_the_variable() {
+        for name in PROTECTED_NAMES {
+            assert_eq!(
+                SqlWriter::new()
+                    .push_variable_name(name, "for")
+                    .unwrap_err(),
+                QueryError::ProtectedVariable {
+                    name: name.to_string()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_for_name_a_raw_fragment_binds_is_a_let_shadows_binding() {
+        let mut writer = SqlWriter::new();
+        writer.bind("item", 1_i64).unwrap();
+        assert_eq!(
+            writer.push_variable_name("item", "for").unwrap_err(),
+            QueryError::LetShadowsBinding {
+                name: "item".to_string()
+            }
+        );
+        writer.push_variable_name("other", "for").unwrap();
+        assert_eq!(
+            writer.bind("other", 1_i64).unwrap_err(),
+            QueryError::LetShadowsBinding {
+                name: "other".to_string()
+            }
+        );
+        assert_eq!(writer.finish().sql(), "$other");
+    }
+
+    #[test]
+    fn escape_name_quotes_as_the_builders_write_names() {
+        for (input, expected) in [
+            ("person", "person"),
+            ("user-archive", "`user-archive`"),
+            ("value", "`value`"),
+            ("a`b", "`a\\`b`"),
+            ("a\\b", "`a\\\\b`"),
+            ("", "``"),
+        ] {
+            assert_eq!(escape_name(input), expected, "name {input:?}");
+            assert_eq!(name(input), expected, "name {input:?}");
+        }
     }
 
     #[test]
