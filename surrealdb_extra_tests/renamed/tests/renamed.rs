@@ -60,3 +60,13 @@ fn raw_macro_with_renamed_dependency() {
     assert_eq!(query.variables().get("min_age"), Some(&18_i64.into_value()));
     assert_eq!(query.variables().get("name"), Some(&"Ana".into_value()));
 }
+
+#[test]
+fn raw_ident_placeholder_with_renamed_dependency() {
+    let table = "user-archive";
+    let query = raw!("SELECT * FROM {table:ident} WHERE x = {t}", t = 1_i64)
+        .build()
+        .unwrap();
+    assert_eq!(query.sql(), "SELECT * FROM `user-archive` WHERE x = $t");
+    assert_eq!(query.variables().len(), 1);
+}

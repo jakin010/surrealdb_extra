@@ -98,14 +98,24 @@ pub use statement::{
     TopLevelStatement, Transaction, Update, Upsert,
 };
 
-/// Builds a [`Raw`] from a `format!`-like text whose placeholders become
-/// bound variables, never text.
+/// Builds a [`Raw`] from a `format!`-like text whose `{name}` placeholders
+/// become bound variables, never text, and whose `{name:ident}` placeholders
+/// become escaped names.
 ///
 /// Each `{name}` renders as `$name` and binds the local variable `name`, or
 /// the named argument `name = value` when one is given. `{{` and `}}` are
 /// literal braces. A placeholder used twice binds its value once, and the
 /// variables are bound in order of first use. The value is moved into the
 /// binding, as with [`Raw::bind`]: write `name = value.clone()` to keep it.
+///
+/// Each `{name:ident}` splices a table, field or alias name into the text
+/// instead of binding it, escaped as [`escape_name`] gives it
+/// ([`Raw::append_name`]). It takes the local variable `name` or the named
+/// argument `name = value` the same way, any `impl AsRef<str>` (a `&str`, a
+/// `String`, a table's `TABLE_NAME`), and only borrows a local variable. A
+/// named argument is evaluated once, also when `{name}` and `{name:ident}`
+/// both use it. An empty name makes `build` fail with
+/// [`QueryError::EmptyName`], clause `raw`.
 ///
 /// ```
 /// use surrealdb_extra::query::{Expr, raw};
@@ -122,14 +132,26 @@ pub use statement::{
 /// let name = "Tobie";
 /// // Raw::new("{ name: $name, tags: [] }").bind("name", name)
 /// let document = raw!("{{ name: {name}, tags: [] }}");
+///
+/// let table = "person";
+/// // Raw::new("INFO FOR TABLE ").append_name(&table)
+/// let info = raw!("INFO FOR TABLE {table:ident}");
+/// assert_eq!(info.build().unwrap().sql(), "INFO FOR TABLE person");
+///
+/// // Raw::new("SELECT * FROM ").append_name(&t).append_text(" WHERE name = $name")
+/// let archived = raw!("SELECT * FROM {t:ident} WHERE name = {name}", t = "user-archive");
+/// assert_eq!(
+///     archived.build().unwrap().sql(),
+///     "SELECT * FROM `user-archive` WHERE name = $name"
+/// );
 /// # let _ = (fresh, long, document);
 /// ```
 ///
-/// These are compile errors: a positional `{}`, a format spec such as
-/// `{x:?}`, a name that isn't an identifier (`[A-Za-z_][A-Za-z0-9_]*`), the
-/// name `_`, which can't be a variable, a name starting with the reserved
-/// prefix `qb_`, a lone `{` or `}`, a named
-/// argument the text doesn't use, and the same argument given twice.
+/// These are compile errors: a positional `{}`, a format spec other than
+/// `ident`, such as `{x:?}`, a name that isn't an identifier
+/// (`[A-Za-z_][A-Za-z0-9_]*`), the name `_`, which can't be a variable, a
+/// bound name starting with the reserved prefix `qb_`, a lone `{` or `}`, a
+/// named argument the text doesn't use, and the same argument given twice.
 ///
 /// The expansion names this crate as the calling crate's `Cargo.toml` does,
 /// so it works under a renamed dependency.

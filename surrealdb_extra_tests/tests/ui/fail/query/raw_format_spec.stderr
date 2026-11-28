@@ -1,4 +1,4 @@
-error: placeholder `{x:?}` has a format spec; a placeholder is a bound variable, write `{x}`
+error: unknown format spec `?` in `{x:?}`, expected `ident`: write `{x}` to bind `x` or `{x:ident}` to splice it as a name
  --> tests/ui/fail/query/raw_format_spec.rs:4:18
   |
 4 |     let _ = raw!("age > {x:?}");
