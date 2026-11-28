@@ -6,10 +6,11 @@ use super::{QueryError, Statement};
 /// A statement that `statement(..)` adds to a [`Batch`](crate::query::Batch)
 /// or an [`OpenTransaction`](crate::query::OpenTransaction).
 ///
-/// Every [`Statement`] is one. A `TopLevelStatement` that is not a
-/// `Statement` is accepted only at the top level of a query: a batch or a
-/// transaction takes it, a [`Block`](crate::query::Block), an `IF` branch or
-/// a subquery doesn't.
+/// Every [`Statement`] is one, and so are [`Live`](crate::query::Live) and
+/// [`Kill`](crate::query::Kill), which are not `Statement`s. A
+/// `TopLevelStatement` that is not a `Statement` is accepted only at the top
+/// level of a query: a batch or a transaction takes it, a
+/// [`Block`](crate::query::Block), an `IF` branch or a subquery doesn't.
 ///
 /// `Transaction` and `Batch` don't implement it, so neither nests inside the
 /// other.

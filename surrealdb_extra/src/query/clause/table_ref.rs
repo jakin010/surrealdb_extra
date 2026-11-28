@@ -43,10 +43,6 @@ impl TableRef {
 
     /// Writes the table name or the parameter, or fails on an empty or
     /// reserved name, naming `clause`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Insert and Live call it from T-08")
-    )]
     pub(crate) fn render(
         &self, writer: &mut SqlWriter, clause: &'static str,
     ) -> Result<(), QueryError> {

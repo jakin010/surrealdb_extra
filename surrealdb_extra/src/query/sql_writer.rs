@@ -54,6 +54,12 @@ impl SqlWriter {
         }
     }
 
+    /// Whether the options write values into the text instead of binding
+    /// them.
+    pub(crate) fn inlines_values(&self) -> bool {
+        self.inline_values
+    }
+
     /// Fails with [`QueryError::ReservedPrefix`] when a user-chosen
     /// variable name starts with `qb_` or with the options' prefix.
     pub(crate) fn check_reserved_prefix(&self, name: &str) -> Result<(), QueryError> {

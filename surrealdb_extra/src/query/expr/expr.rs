@@ -486,6 +486,29 @@ impl Expr {
         }
     }
 
+    /// Whether the expression may stand bare as a `RELATE` end or edge:
+    /// SurrealDB's parser takes only a parameter, a statement or `( expr )`
+    /// there. A bound value renders as a generated parameter, but as text
+    /// when `writer` inlines values; a nested statement brings its own
+    /// parentheses.
+    pub(crate) fn renders_bare_in_relate(&self, writer: &SqlWriter) -> bool {
+        match self.node {
+            Node::Param(_) | Node::Subquery(_) => true,
+            Node::Value(_) => !writer.inlines_values(),
+            _ => false,
+        }
+    }
+
+    /// Writes the expression as a `RELATE` end or edge: bare where
+    /// [`renders_bare_in_relate`](Self::renders_bare_in_relate) allows it,
+    /// in parentheses otherwise.
+    pub(crate) fn render_in_relate(
+        &self, writer: &mut SqlWriter, clause: &'static str,
+    ) -> Result<(), QueryError> {
+        let parenthesize = !self.renders_bare_in_relate(writer);
+        self.render_grouped(writer, clause, parenthesize)
+    }
+
     /// An operator expression, or a raw fragment, which may hold one:
     /// postfix paths and `!` bind tighter than it, so it needs parentheses
     /// under them.
@@ -1484,5 +1507,63 @@ mod tests {
         assert!(printed.contains("Subquery"), "{printed}");
         assert!(printed.contains("<redacted>"), "{printed}");
         assert!(!printed.contains("secret"), "{printed}");
+    }
+
+    fn bare_in_relate(expr: &Expr) -> bool {
+        expr.renders_bare_in_relate(&SqlWriter::new())
+    }
+
+    fn bare_in_relate_inlined(expr: &Expr) -> bool {
+        let options = BuildOptions::new().inline_trusted_values();
+        expr.renders_bare_in_relate(&SqlWriter::from_options(options).unwrap())
+    }
+
+    #[test]
+    fn a_parameter_stands_bare_in_relate() {
+        assert!(bare_in_relate(&Expr::param("user")));
+        assert!(bare_in_relate_inlined(&Expr::param("user")));
+    }
+
+    #[test]
+    fn a_bound_value_stands_bare_in_relate_unless_values_are_inlined() {
+        let record = Expr::value(RecordId::new("person", "tobie"));
+        assert!(bare_in_relate(&record));
+        assert!(!bare_in_relate_inlined(&record));
+        assert!(bare_in_relate(&Expr::value(vec![1, 2])));
+    }
+
+    #[test]
+    fn a_nested_statement_stands_bare_in_relate() {
+        let select = Expr::subquery(crate::query::Select::value(Expr::field("id")).from("t"));
+        assert!(bare_in_relate(&select));
+        assert!(bare_in_relate_inlined(&select));
+    }
+
+    #[test]
+    fn a_path_an_operator_a_field_and_a_raw_need_parentheses_in_relate() {
+        for expr in [
+            Expr::param("user").part("id"),
+            Expr::value(RecordId::new("person", 1)).outgoing("likes"),
+            Expr::param("a").eq(1),
+            !Expr::param("a"),
+            Expr::field("id"),
+            Expr::from(Raw::new("person:1")),
+            Expr::function("type::record", [Expr::param("id")]),
+        ] {
+            assert!(!bare_in_relate(&expr), "{expr:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_written_as_text_needs_parentheses_in_relate() {
+        for expr in [
+            Expr::inline(RecordId::new("person", 1)),
+            Expr::none(),
+            Expr::null(),
+            Expr::value(None::<i64>),
+        ] {
+            assert!(!bare_in_relate(&expr), "{expr:?}");
+            assert!(!bare_in_relate_inlined(&expr), "{expr:?}");
+        }
     }
 }

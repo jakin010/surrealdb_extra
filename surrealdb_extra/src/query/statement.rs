@@ -5,9 +5,12 @@ use super::sql_writer::SqlWriter;
 /// [`Block`](crate::query::Block), an `IF` branch, a subquery, a batch or a
 /// transaction.
 ///
-/// These types implement it: `Select`, `Create<D>`, `Update<D>`, `Delete`,
-/// `Let`, `If`, `IfElse`, `Throw`, `Expr` and `Raw`. `Transaction` and
-/// `Batch` don't, so neither nests inside the other.
+/// These types implement it: `Select`, `Create<D>`, `Update<D>`,
+/// `Upsert<D>`, `Delete`, `Insert<D>`, `Relate<D>`, `Let`, `If`, `IfElse`,
+/// `For`, `Break`, `Continue`, `Return`, `Throw`, `Sleep`, `Expr` and
+/// `Raw`. `Live`, `Kill`, `Transaction` and `Batch` don't: `Live` and
+/// `Kill` go only at the top level of a query, and `Transaction` and
+/// `Batch` don't nest inside each other.
 ///
 /// Every `Statement` is also a
 /// [`TopLevelStatement`](crate::query::TopLevelStatement), which is what a
