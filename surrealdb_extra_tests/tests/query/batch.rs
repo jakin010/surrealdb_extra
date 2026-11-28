@@ -3,7 +3,7 @@ use std::time::Duration;
 use surrealdb::types::{RecordId, SurrealValue, Uuid, Value};
 use surrealdb_extra::query::{
     Batch, Block, Break, Continue, Create, Expr, For, If, Insert, Kill, Let, Live, QueryError, Raw,
-    Relate, Return, Select, Sleep, Transaction, Update, Upsert,
+    Relate, Return, Select, Sleep, Throw, Transaction, Update, Upsert,
 };
 
 use crate::embedded_db::{assert_variables, fresh, ids_of, results, run, select_value};
@@ -490,6 +490,82 @@ fn live_and_kill_run_in_a_batch_beside_other_statements() {
         assert_variables(&kill, &[id.into_value(), 2_i64.into_value()]);
         let values = results(&db, kill).await?;
         assert_eq!(values, vec![Value::None, 2_i64.into_value()]);
+        Ok(())
+    });
+}
+
+fn log(key: &str) -> RecordId {
+    RecordId::new("log", key)
+}
+
+#[test]
+fn a_throw_in_a_batch_fails_only_its_own_result_and_the_later_statements_still_run() {
+    run(async {
+        let query = Batch::new()
+            .statement(Create::new(log("before")))
+            .statement(Throw::new("stop"))
+            .statement(Create::new(log("after")))
+            .build()?;
+        assert_eq!(query.sql(), "CREATE $qb_0; THROW $qb_1; CREATE $qb_2;");
+        assert_variables(
+            &query,
+            &[
+                log("before").into_value(),
+                "stop".into_value(),
+                log("after").into_value(),
+            ],
+        );
+
+        let db = fresh().await?;
+        let mut response = query.db(&db).await?;
+        assert_eq!(response.num_statements(), 3);
+        let errors = response.take_errors();
+        let failed: Vec<&usize> = errors.keys().collect();
+        assert_eq!(failed, [&1]);
+        let message = errors[&1].to_string();
+        assert!(message.contains("An error occurred: stop"), "{message}");
+        let ids: Vec<RecordId> = select_value(&db, "SELECT VALUE id FROM log ORDER BY id").await?;
+        assert_eq!(ids, [log("after"), log("before")]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_failing_statement_in_a_batch_leaves_the_other_results_and_their_writes() {
+    run(async {
+        let query = Batch::new()
+            .statement(Create::new(person("a")))
+            .statement(Raw::new("CREATE person:a"))
+            .statement(Create::new(person("b")))
+            .statement(Expr::value(1_i64))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "CREATE $qb_0; CREATE person:a; CREATE $qb_1; $qb_2;"
+        );
+        assert_variables(
+            &query,
+            &[
+                person("a").into_value(),
+                person("b").into_value(),
+                1_i64.into_value(),
+            ],
+        );
+
+        let db = fresh().await?;
+        let mut response = query.db(&db).await?;
+        assert_eq!(response.num_statements(), 4);
+        let errors = response.take_errors();
+        let failed: Vec<&usize> = errors.keys().collect();
+        assert_eq!(failed, [&1]);
+        let message = errors[&1].to_string();
+        assert!(message.contains("already exists"), "{message}");
+        let created = Vec::<Value>::from_value(response.take::<Value>(2)?)?;
+        assert_eq!(ids_of(created), vec![person("b").into_value()]);
+        assert_eq!(response.take::<Value>(3)?, 1_i64.into_value());
+        let ids: Vec<RecordId> =
+            select_value(&db, "SELECT VALUE id FROM person ORDER BY id").await?;
+        assert_eq!(ids, [person("a"), person("b")]);
         Ok(())
     });
 }

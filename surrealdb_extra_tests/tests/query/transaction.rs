@@ -626,3 +626,54 @@ fn live_and_kill_run_in_a_transaction_beside_other_statements() {
         Ok(())
     });
 }
+
+#[test]
+fn a_transaction_sent_through_db_transaction_fails_its_begin_and_commit_and_the_sdk_cancel_undoes_it()
+ {
+    run(async {
+        let db = seeded().await?;
+        let sdk = db.clone().begin().await?;
+        let transaction = Transaction::begin()
+            .statement(Create::new(RecordId::new("person", "x")))
+            .commit();
+        let query = transaction.clone().build()?;
+        assert_eq!(
+            query.sql(),
+            "BEGIN TRANSACTION; CREATE $qb_0; COMMIT TRANSACTION;"
+        );
+        assert_variables(&query, &[RecordId::new("person", "x").into_value()]);
+
+        let mut response = transaction.db_transaction(&sdk)?.await?;
+        assert_eq!(response.num_statements(), 3);
+        let mut errors: Vec<(usize, String)> = response
+            .take_errors()
+            .into_iter()
+            .map(|(index, error)| (index, error.to_string()))
+            .collect();
+        errors.sort();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(errors[0].0, 0);
+        assert!(
+            errors[0]
+                .1
+                .contains("Cannot BEGIN a transaction within a transaction"),
+            "{errors:?}"
+        );
+        assert_eq!(errors[1].0, 2);
+        assert!(
+            errors[1]
+                .1
+                .contains("Cannot COMMIT without starting a transaction"),
+            "{errors:?}"
+        );
+        let created = Vec::<Value>::from_value(response.take::<Value>(1)?)?;
+        assert_eq!(
+            ids_of(created),
+            vec![RecordId::new("person", "x").into_value()]
+        );
+
+        sdk.cancel().await?;
+        assert_eq!(person_count(&db).await?, 0);
+        Ok(())
+    });
+}

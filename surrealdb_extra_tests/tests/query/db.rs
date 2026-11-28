@@ -2,12 +2,13 @@ use std::sync::Arc;
 
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
-use surrealdb::types::{RecordId, Value};
+use surrealdb::types::{RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
-    Batch, Create, Delete, Expr, If, Let, QueryError, Select, Throw, Transaction, Update,
+    Batch, BuildOptions, Create, Delete, Expr, If, Let, Query, QueryError, Select, Throw,
+    Transaction, Update,
 };
 
-use crate::embedded_db::{fresh, run, select_value};
+use crate::embedded_db::{TestError, fresh, run, select_value};
 
 /// `person:tobie`, aged 30.
 async fn seeded() -> Result<Surreal<Db>, surrealdb::Error> {
@@ -379,6 +380,68 @@ fn every_builder_runs_through_db_transaction() {
         transaction.commit().await?;
         let ages: Vec<i64> = select_value(&db, "SELECT VALUE age FROM person").await?;
         assert_eq!(ages, [41]);
+        Ok(())
+    });
+}
+
+/// The names of people with this age.
+fn names_aged(age: i64, options: BuildOptions) -> Result<Query, QueryError> {
+    Select::value(Expr::field("name"))
+        .from("person")
+        .condition(Expr::field("age").eq(age))
+        .build_with(options)
+}
+
+/// Sends `first` with `second` chained on the same SDK call, and gives back
+/// both results.
+async fn chained(
+    db: &Surreal<Db>, first: Query, second: Query,
+) -> Result<(Vec<String>, Vec<String>), TestError> {
+    let (sql, variables) = second.into_parts();
+    let mut response = first.db(db).query(sql).bind(variables).await?.check()?;
+    Ok((response.take(0)?, response.take(1)?))
+}
+
+#[test]
+fn two_queries_chained_on_one_sdk_call_clash_by_default_and_each_get_their_rows_with_a_prefix() {
+    run(async {
+        let db = seeded().await?;
+        db.query("CREATE person:jaime SET name = 'Jaime', age = 40;")
+            .await?
+            .check()?;
+
+        let first = names_aged(30, BuildOptions::new())?;
+        let second = names_aged(40, BuildOptions::new())?;
+        assert_eq!(first.sql(), second.sql());
+        assert_eq!(
+            first.sql(),
+            "SELECT VALUE name FROM person WHERE age = $qb_0"
+        );
+        assert_eq!(first.variables().get("qb_0"), Some(&30_i64.into_value()));
+        assert_eq!(second.variables().get("qb_0"), Some(&40_i64.into_value()));
+        let clashing = chained(&db, first, second).await?;
+        assert_eq!(
+            clashing,
+            (vec!["Jaime".to_string()], vec!["Jaime".to_string()])
+        );
+
+        let first = names_aged(30, BuildOptions::new().prefix("a"))?;
+        let second = names_aged(40, BuildOptions::new().prefix("b"))?;
+        assert_eq!(
+            first.sql(),
+            "SELECT VALUE name FROM person WHERE age = $a_0"
+        );
+        assert_eq!(
+            second.sql(),
+            "SELECT VALUE name FROM person WHERE age = $b_0"
+        );
+        assert_eq!(first.variables().get("a_0"), Some(&30_i64.into_value()));
+        assert_eq!(second.variables().get("b_0"), Some(&40_i64.into_value()));
+        let prefixed = chained(&db, first, second).await?;
+        assert_eq!(
+            prefixed,
+            (vec!["Tobie".to_string()], vec!["Jaime".to_string()])
+        );
         Ok(())
     });
 }

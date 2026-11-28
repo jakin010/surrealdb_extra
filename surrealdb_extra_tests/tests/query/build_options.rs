@@ -1,14 +1,19 @@
 use std::str::FromStr;
+use std::time::Duration as StdDuration;
+
+use futures::StreamExt;
+use surrealdb::Notification;
 
 use surrealdb::types::{
     Array, Bytes, Datetime, Decimal, Duration, Number, Object, RecordId, RecordIdKeyRange,
     SurrealValue, Table, Uuid, Value,
 };
 use surrealdb_extra::query::{
-    Batch, Block, BuildOptions, Create, Expr, Let, Order, Query, QueryError, Raw, Select, Throw,
+    Batch, Block, BuildOptions, Create, Expr, For, Kill, Let, Live, Order, Query, QueryError, Raw,
+    Relate, Return, Select, Throw, Transaction, Update, Upsert,
 };
 
-use crate::embedded_db::{TestError, fetch, fresh, run, select_value};
+use crate::embedded_db::{TestError, fetch, fresh, results, run, select_value};
 
 fn inline() -> BuildOptions {
     BuildOptions::new().inline_trusted_values()
@@ -441,4 +446,163 @@ fn every_builder_takes_build_options() {
             .build_with(adult())),
         "BEGIN TRANSACTION; LET $x = $adult_0; COMMIT TRANSACTION;"
     );
+}
+
+#[test]
+fn live_kill_upsert_for_return_let_and_batch_take_build_options_and_run() {
+    run(async {
+        let db = fresh().await?;
+        db.query("DEFINE TABLE person").await?.check()?;
+
+        let live = Live::all()
+            .from("person")
+            .condition(Expr::field("age").gte(18))
+            .build_with(inline())?;
+        assert_eq!(live.sql(), "LIVE SELECT * FROM person WHERE age >= 18");
+        assert!(live.variables().is_empty());
+        let (sql, variables) = live.into_parts();
+        let mut response = db.query(sql).bind(variables).await?.check()?;
+        let mut stream = response.stream::<Notification<Value>>(0)?;
+
+        db.query("CREATE person:child SET age = 10")
+            .await?
+            .check()?;
+        let upsert = Upsert::new(RecordId::new("person", "tobie"))
+            .set("age", 30)
+            .build_with(adult())?;
+        assert_eq!(upsert.sql(), "UPSERT $adult_0 SET age = $adult_1");
+        assert_eq!(upsert.variables().len(), 2);
+        let _: Vec<Value> = fetch(&db, upsert).await?;
+        let notification =
+            match tokio::time::timeout(StdDuration::from_secs(5), stream.next()).await {
+                Ok(Some(notification)) => notification?,
+                other => return Err(format!("no notification: {other:?}").into()),
+            };
+        let notified = match &notification.data {
+            Value::Object(object) => object.get("id").cloned(),
+            _ => None,
+        };
+        assert_eq!(
+            notified,
+            Some(RecordId::new("person", "tobie").into_value())
+        );
+
+        let id = notification.query_id;
+        let kill = Kill::new(id).build_with(adult())?;
+        assert_eq!(kill.sql(), "KILL $adult_0");
+        assert_eq!(kill.variables().len(), 1);
+        assert_eq!(kill.variables().get("adult_0"), Some(&id.into_value()));
+        assert_eq!(results(&db, kill).await?, vec![Value::None]);
+
+        let for_loop = For::new(
+            "n",
+            vec![1_i64, 2],
+            Block::new().statement(Create::new("c").set("v", Expr::param("n"))),
+        )
+        .build_with(adult())?;
+        assert_eq!(for_loop.sql(), "FOR $n IN $adult_0 { CREATE c SET v = $n }");
+        assert_eq!(for_loop.variables().len(), 1);
+        assert_eq!(results(&db, for_loop).await?, vec![Value::None]);
+
+        let return_ = Return::new(Expr::value(41_i64) + 1_i64).build_with(adult())?;
+        assert_eq!(return_.sql(), "RETURN $adult_0 + $adult_1");
+        assert_eq!(return_.variables().len(), 2);
+        assert_eq!(fetch::<i64>(&db, return_).await?, 42);
+
+        let let_ = Let::new("x", 1).build_with(inline())?;
+        assert_eq!(let_.sql(), "LET $x = 1");
+        assert!(let_.variables().is_empty());
+        assert_eq!(results(&db, let_).await?, vec![Value::None]);
+
+        let batch = Batch::new()
+            .statement(Let::new("x", 1))
+            .build_with(inline())?;
+        assert_eq!(batch.sql(), "LET $x = 1;");
+        assert!(batch.variables().is_empty());
+        assert_eq!(results(&db, batch).await?, vec![Value::None]);
+
+        let ages: Vec<i64> = select_value(&db, "SELECT VALUE age FROM person ORDER BY age").await?;
+        assert_eq!(ages, [10, 30]);
+        let counted: Vec<i64> = select_value(&db, "SELECT VALUE v FROM c ORDER BY v").await?;
+        assert_eq!(counted, [1, 2]);
+        Ok(())
+    });
+}
+
+#[test]
+fn a_batch_built_with_inline_trusted_values_binds_nothing_and_runs() {
+    run(async {
+        let query = Batch::new()
+            .statement(Let::new("x", 1))
+            .statement(
+                Create::new(RecordId::new("person", "tobie"))
+                    .set("name", "Tobie")
+                    .set("age", Expr::param("x")),
+            )
+            .statement(
+                Select::value(Expr::field("name"))
+                    .from("person")
+                    .condition(Expr::field("age").eq(1)),
+            )
+            .build_with(inline())?;
+        assert_eq!(
+            query.sql(),
+            "LET $x = 1; CREATE person:tobie SET name = 'Tobie', age = $x; \
+             SELECT VALUE name FROM person WHERE age = 1;"
+        );
+        assert!(query.variables().is_empty());
+
+        let db = fresh().await?;
+        let values = results(&db, query).await?;
+        assert_eq!(values.len(), 3);
+        assert_eq!(values[0], Value::None);
+        assert_eq!(values[2], vec!["Tobie".to_string()].into_value());
+        Ok(())
+    });
+}
+
+#[test]
+fn a_seed_transaction_built_with_inline_trusted_values_writes_its_arrays_datetimes_and_edge() {
+    run(async {
+        let since = Datetime::from_str("2020-01-01T00:00:00Z")?;
+        let a = || RecordId::new("person", "a");
+        let b = || RecordId::new("person", "b");
+        let query = Transaction::begin()
+            .statement(
+                Create::new(a())
+                    .set("tags", vec!["x".to_string()])
+                    .set("born", since),
+            )
+            .statement(Create::new(b()))
+            .statement(Relate::new(a(), "knows", b()).set("since", since))
+            .statement(Update::new(a()).set_add("n", 1))
+            .commit()
+            .build_with(inline())?;
+        assert_eq!(
+            query.sql(),
+            "BEGIN TRANSACTION; \
+             CREATE person:a SET tags = ['x'], born = d'2020-01-01T00:00:00Z'; \
+             CREATE person:b; \
+             RELATE (person:a)->knows->(person:b) SET `since` = d'2020-01-01T00:00:00Z'; \
+             UPDATE person:a SET n += 1; COMMIT TRANSACTION;"
+        );
+        assert!(query.variables().is_empty());
+
+        let db = fresh().await?;
+        let values = results(&db, query).await?;
+        assert_eq!(values.len(), 6);
+        let person: Value = select_value(&db, "SELECT tags, born, n FROM ONLY person:a").await?;
+        let mut expected = Object::new();
+        expected.insert("tags", vec!["x".to_string()]);
+        expected.insert("born", since);
+        expected.insert("n", 1_i64);
+        assert_eq!(person, Value::Object(expected));
+        let edges: Vec<Value> =
+            select_value(&db, "SELECT VALUE [in, out, since] FROM knows").await?;
+        assert_eq!(
+            edges,
+            vec![vec![a().into_value(), b().into_value(), since.into_value()].into_value()]
+        );
+        Ok(())
+    });
 }
