@@ -23,6 +23,12 @@ pub(crate) struct SqlWriter {
     /// `qb_`, or the prefix the options set, with its trailing `_`.
     generated_prefix: String,
     inline_values: bool,
+    /// Inside an `IF` used as a value where a `RETURN` gives a wrong
+    /// result: the clause that value sits in.
+    if_value_clause: Option<&'static str>,
+    /// Set just before an expression that is the whole value of a per-row
+    /// clause or a statement; that expression takes it.
+    whole_value: bool,
 }
 
 impl SqlWriter {
@@ -38,6 +44,8 @@ impl SqlWriter {
             let_names: BTreeSet::new(),
             generated_prefix,
             inline_values,
+            if_value_clause: None,
+            whole_value: false,
         })
     }
 
@@ -51,7 +59,35 @@ impl SqlWriter {
             let_names: BTreeSet::new(),
             generated_prefix: GENERATED_PREFIX.to_string(),
             inline_values: false,
+            if_value_clause: None,
+            whole_value: false,
         }
+    }
+
+    /// The clause of the innermost `IF` used as a value that a `RETURN`
+    /// would end the wrong statement in, or `None` where a `RETURN` is
+    /// fine.
+    pub(crate) fn if_value_clause(&self) -> Option<&'static str> {
+        self.if_value_clause
+    }
+
+    /// Sets the clause [`if_value_clause`](Self::if_value_clause) gives,
+    /// returning the one before, to put back afterwards.
+    pub(crate) fn replace_if_value_clause(
+        &mut self, clause: Option<&'static str>,
+    ) -> Option<&'static str> {
+        std::mem::replace(&mut self.if_value_clause, clause)
+    }
+
+    /// Marks the next expression as a whole per-row value or a statement.
+    pub(crate) fn mark_whole_value(&mut self) {
+        self.whole_value = true;
+    }
+
+    /// Whether the expression starting now was marked as a whole value,
+    /// clearing the mark so its parts aren't.
+    pub(crate) fn take_whole_value(&mut self) -> bool {
+        std::mem::take(&mut self.whole_value)
     }
 
     /// Whether the options write values into the text instead of binding
@@ -164,6 +200,22 @@ impl SqlWriter {
             Value::RecordId(record_id) => self.push_inlined_record_id(record_id),
             value => self.sql.push_str(&value.to_sql()),
         }
+    }
+
+    /// The text [`push_inlined`](Self::push_inlined) writes for `value`.
+    pub(crate) fn inlined_text(value: &Value) -> String {
+        let mut writer = Self {
+            sql: String::new(),
+            variables: Variables::new(),
+            next_generated: 0,
+            let_names: BTreeSet::new(),
+            generated_prefix: String::new(),
+            inline_values: true,
+            if_value_clause: None,
+            whole_value: false,
+        };
+        writer.push_inlined(value);
+        writer.sql
     }
 
     fn push_inlined_array(&mut self, array: &Array) {

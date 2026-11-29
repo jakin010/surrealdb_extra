@@ -78,6 +78,7 @@ talk to SurrealDB.
 │               ├── live/         # Live and LiveFields
 │               ├── if/           # module `r#if`: If, IfCondition, IfElse, Block
 │               ├── batch.rs      # Batch
+│               ├── statements.rs # Statements: several statements as one piece (F-003)
 │               └── transaction/  # OpenTransaction and Transaction
 ├── surrealdb_extra_derive/       # proc-macro crate behind both derives and `raw!`
 │   └── src/
@@ -182,6 +183,8 @@ Where new files go:
   found through `Cargo.toml` or set with `crate = "..."`.
 - **Statement / TopLevelStatement**: what a block or IF branch takes, and
   what a batch or transaction takes (also `Live` and `Kill`).
+- **Statements**: several statements kept as one piece, which render flat
+  in the batch, transaction or block that takes them.
 - **TableRef**: a table name or a `$param` holding one (`INSERT INTO`,
   `LIVE SELECT ... FROM`).
 - **GraphStep**: one step of a graph path (`->likes`), optionally filtered.

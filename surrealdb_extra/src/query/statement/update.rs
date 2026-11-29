@@ -8,7 +8,7 @@ use crate::query::{
     Assign, BuildOptions, DataState, Document, Expr, Field, IntoExpr, IntoTargets, NoData, Query,
     QueryError, Returning, Statement, Target, Unset,
 };
-use crate::types::{Duration, SurrealValue, ToSql};
+use crate::types::{Duration, ToSql};
 
 /// An `UPDATE` statement.
 ///
@@ -141,31 +141,68 @@ impl Update<NoData> {
     }
 
     /// Replaces each record with the document, keeping its id:
-    /// `CONTENT $qb_n`, the document bound as one variable.
+    /// `CONTENT document`. A value binds as one variable, and a value that turns into
+    /// `NONE` or `NULL` is written as the keyword. An expression renders in
+    /// place: [`Expr::object`], [`Expr::param`], a [`Field`], a subquery.
+    /// SurrealDB checks the document when the query runs; it must be an object.
+    /// A [`Raw`](crate::query::Raw) document holds one expression, no
+    /// further clauses.
+    ///
+    /// With a field, `content(Field::new("sub"))`, each record is replaced
+    /// with its own `sub` object.
     #[must_use]
-    pub fn content(self, document: impl SurrealValue) -> Update<Document> {
+    pub fn content(self, document: impl IntoExpr) -> Update<Document> {
         self.document(Data::content(document))
     }
 
-    /// Merges the document into each record: `MERGE $qb_n`, the document
-    /// bound as one variable.
+    /// Merges the document into each record: `MERGE document`.
+    /// A value binds as one variable, and a value that turns into
+    /// `NONE` or `NULL` is written as the keyword. An expression renders in
+    /// place: [`Expr::object`], [`Expr::param`], a [`Field`], a subquery.
+    /// SurrealDB checks the document when the query runs; it must be an object.
+    /// A [`Raw`](crate::query::Raw) document holds one expression, no
+    /// further clauses.
+    ///
+    /// ```rust
+    /// use surrealdb_extra::query::{Expr, Update};
+    /// use surrealdb_extra::types::object;
+    ///
+    /// let query = Update::new("person").merge(object! { active: true }).build().unwrap();
+    /// assert_eq!(query.sql(), "UPDATE person MERGE $qb_0");
+    ///
+    /// let query = Update::new("person")
+    ///     .merge(Expr::object([("visits", Expr::field("visits") + 1)]))
+    ///     .build()
+    ///     .unwrap();
+    /// assert_eq!(query.sql(), "UPDATE person MERGE { visits: visits + $qb_0 }");
+    /// ```
     #[must_use]
-    pub fn merge(self, document: impl SurrealValue) -> Update<Document> {
+    pub fn merge(self, document: impl IntoExpr) -> Update<Document> {
         self.document(Data::merge(document))
     }
 
     /// Changes each record with JSON Patch operations, an array of objects
     /// such as `{ op: "replace", path: "/name", value: "Tobie" }`:
-    /// `PATCH $qb_n`, the array bound as one variable.
+    /// `PATCH operations`. A value binds as one variable, and a value that turns into
+    /// `NONE` or `NULL` is written as the keyword. An expression renders in
+    /// place: [`Expr::object`], [`Expr::param`], a [`Field`], a subquery.
+    /// SurrealDB checks the document when the query runs; it must be an array of operations.
+    /// A [`Raw`](crate::query::Raw) document holds one expression, no
+    /// further clauses.
     #[must_use]
-    pub fn patch(self, operations: impl SurrealValue) -> Update<Document> {
+    pub fn patch(self, operations: impl IntoExpr) -> Update<Document> {
         self.document(Data::patch(operations))
     }
 
     /// Replaces each record with the document, keeping its id:
-    /// `REPLACE $qb_n`, the document bound as one variable.
+    /// `REPLACE document`. A value binds as one variable, and a value that turns into
+    /// `NONE` or `NULL` is written as the keyword. An expression renders in
+    /// place: [`Expr::object`], [`Expr::param`], a [`Field`], a subquery.
+    /// SurrealDB checks the document when the query runs; it must be an object.
+    /// A [`Raw`](crate::query::Raw) document holds one expression, no
+    /// further clauses.
     #[must_use]
-    pub fn replace(self, document: impl SurrealValue) -> Update<Document> {
+    pub fn replace(self, document: impl IntoExpr) -> Update<Document> {
         self.document(Data::replace(document))
     }
 
@@ -412,7 +449,7 @@ impl<D: DataState> Sealed for Update<D> {
         self.data.render(writer)?;
         if let Some(condition) = &self.condition {
             writer.push_str(" WHERE ");
-            condition.render(writer, "where")?;
+            condition.render_whole_value(writer, "where")?;
         }
         if let Some(returning) = &self.returning {
             writer.push_str(" ");
@@ -450,6 +487,7 @@ mod tests {
 
     use super::*;
     use crate::query::{Raw, Selection};
+    use crate::types::SurrealValue;
     use crate::types::{Array, RecordId, RecordIdKeyRange, Value, Variables, object};
 
     fn sql<D: DataState>(update: Update<D>) -> String {

@@ -71,6 +71,14 @@ comes back in review after the tests have passed.
   commits when only other tickets' files fail, and the session runs the
   full check after the round.
 
+## Cargo
+
+- In a git worktree, set `CARGO_TARGET_DIR` to the main checkout's
+  `target/`; a plain `cargo` run builds a second target folder there.
+- A method added to a trait the public types implement (sealed or not)
+  shows in rustc's "a method with a similar name" hints in users' errors;
+  check the trybuild `.stderr` diffs for it.
+
 ## Shell
 
 - A command whose text doesn't parse (an unmatched quote or backtick, also

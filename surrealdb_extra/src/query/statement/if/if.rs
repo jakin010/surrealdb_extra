@@ -23,6 +23,17 @@ use crate::query::{
 /// Used as an expression or a target, it renders in parentheses, and its
 /// values number on from the outer query's.
 ///
+/// A [`Return`](crate::query::Return) in one of its branches, used as a
+/// value, ends more than the `IF`: SurrealDB ends the enclosing top-level
+/// statement, function body or per-row clause value. Building fails with
+/// [`QueryError::ReturnInValue`](crate::query::QueryError::ReturnInValue) where that gives a wrong value (under an
+/// operator, as an argument, in an array or object, as a `LET` value, an
+/// `IF` condition, a `FOR` range or a `THROW` value). It builds where the
+/// `IF` is the whole value of a per-row clause (a `SET` value, `WHERE`, a
+/// `SELECT` field or `VALUE`, a `RETURN` clause, a whole `CONTENT`,
+/// `MERGE`, `PATCH` or `REPLACE` document) or of a `RETURN` statement, and
+/// where it stands as a statement.
+///
 /// `Debug` prints each bound value as `<redacted>`.
 ///
 /// ```
@@ -148,13 +159,13 @@ impl Statement for If {}
 
 impl IntoExpr for If {
     fn into_expr(self) -> Expr {
-        Expr::from_statement(self)
+        Expr::from_conditional_statement(self)
     }
 }
 
 impl From<If> for Target {
     fn from(statement: If) -> Self {
-        Self::from(Expr::from_statement(statement))
+        Self::from(Expr::from_conditional_statement(statement))
     }
 }
 

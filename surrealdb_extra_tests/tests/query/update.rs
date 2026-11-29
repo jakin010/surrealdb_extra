@@ -3,7 +3,7 @@ use std::time::Duration;
 use surrealdb::Surreal;
 use surrealdb::engine::local::{Db, Mem};
 use surrealdb_extra::query::{
-    DataState, Expr, Query, Returning, Select, Selection, Target, Update,
+    DataState, Expr, Field, Query, Raw, Returning, Select, Selection, Target, Update,
 };
 use surrealdb_extra::types::{Array, RecordId, RecordIdKeyRange, SurrealValue, Value, object};
 
@@ -624,6 +624,161 @@ fn an_explained_update_with_index_gives_a_plan_naming_the_index_and_changes_noth
         assert_eq!(
             record(&db, person(5)).await?,
             object! { n: 5_i64, name: "p5", tags: ["a"] }.into_value()
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn merge_with_an_object_expression_computes_from_the_record() {
+    run(async {
+        let db = seeded().await?;
+        let update = Update::new(person(1)).merge(Expr::object([("n", Expr::field("n") + 10)]));
+        let query = update.clone().build()?;
+        assert_eq!(query.sql(), "UPDATE $qb_0 MERGE { n: n + $qb_1 }");
+        assert_variables(&query, &[person(1).into_value(), 10_i64.into_value()]);
+        execute(&db, update).await?;
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { n: 11_i64, name: "p1", tags: ["a"] }.into_value()
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn each_document_method_takes_an_expression() {
+    run(async {
+        let db = seeded().await?;
+        let name = Expr::field("name") + "!";
+        let content = Update::new(person(1)).content(Expr::object([("name", name.clone())]));
+        assert_eq!(
+            content.clone().build()?.sql(),
+            "UPDATE $qb_0 CONTENT { name: name + $qb_1 }"
+        );
+        execute(&db, content).await?;
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { name: "p1!" }.into_value()
+        );
+
+        let replace = Update::new(person(2)).replace(Expr::object([("name", name)]));
+        assert_eq!(
+            replace.clone().build()?.sql(),
+            "UPDATE $qb_0 REPLACE { name: name + $qb_1 }"
+        );
+        execute(&db, replace).await?;
+        assert_eq!(
+            record(&db, person(2)).await?,
+            object! { name: "p2!" }.into_value()
+        );
+
+        let operation = Expr::object([
+            ("op", Expr::value("replace")),
+            ("path", Expr::value("/name")),
+            (
+                "value",
+                Expr::function("string::uppercase", [Expr::field("name")]),
+            ),
+        ]);
+        let patch = Update::new(person(3)).patch(Expr::array([operation]));
+        assert_eq!(
+            patch.clone().build()?.sql(),
+            "UPDATE $qb_0 PATCH [{ op: $qb_1, path: $qb_2, value: string::uppercase(name) }]"
+        );
+        execute(&db, patch).await?;
+        assert_eq!(
+            record(&db, person(3)).await?,
+            object! { n: 3_i64, name: "P3", tags: ["a"] }.into_value()
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn content_with_a_field_replaces_the_record_with_that_field_and_merge_merges_it() {
+    run(async {
+        let db = seeded().await?;
+        db.query("UPDATE person:1, person:2 SET sub = { n: 5, x: 'y' }")
+            .await?
+            .check()?;
+        let content = Update::new(person(1)).content(Field::new("sub"));
+        assert_eq!(content.clone().build()?.sql(), "UPDATE $qb_0 CONTENT sub");
+        execute(&db, content).await?;
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { n: 5_i64, x: "y" }.into_value()
+        );
+
+        let merge = Update::new(person(2)).merge(Field::new("sub"));
+        assert_eq!(merge.clone().build()?.sql(), "UPDATE $qb_0 MERGE sub");
+        execute(&db, merge).await?;
+        assert_eq!(
+            record(&db, person(2)).await?,
+            object! { n: 5_i64, name: "p2", sub: object! { n: 5_i64, x: "y" }, tags: ["a"], x: "y" }
+                .into_value()
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn merge_with_a_subquery_merges_its_result() {
+    run(async {
+        let db = seeded().await?;
+        let document = Select::value(Expr::object([("m", Expr::field("n"))])).from_only(person(1));
+        let update = Update::new(person(1)).merge(document);
+        assert_eq!(
+            update.clone().build()?.sql(),
+            "UPDATE $qb_0 MERGE (SELECT VALUE { m: n } FROM ONLY $qb_1)"
+        );
+        execute(&db, update).await?;
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { m: 1_i64, n: 1_i64, name: "p1", tags: ["a"] }.into_value()
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn a_raw_document_renders_as_written_with_its_binding_and_runs() {
+    run(async {
+        let db = seeded().await?;
+        let update =
+            Update::new(person(1)).merge(Raw::new("{ bonus: $amount * 2 }").bind("amount", 4));
+        let query = update.clone().build()?;
+        assert_eq!(query.sql(), "UPDATE $qb_0 MERGE { bonus: $amount * 2 }");
+        assert_eq!(query.variables().get("amount"), Some(&4_i64.into_value()));
+        execute(&db, update).await?;
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { bonus: 8_i64, n: 1_i64, name: "p1", tags: ["a"] }.into_value()
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn a_function_call_as_the_whole_document_runs() {
+    run(async {
+        let db = seeded().await?;
+        let document = Expr::function(
+            "object::from_entries",
+            [Expr::array([Expr::array([
+                Expr::value("extra"),
+                Expr::field("n") + 1,
+            ])])],
+        );
+        let update = Update::new(person(1)).merge(document);
+        assert_eq!(
+            update.clone().build()?.sql(),
+            "UPDATE $qb_0 MERGE object::from_entries([[$qb_1, n + $qb_2]])"
+        );
+        execute(&db, update).await?;
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { extra: 2_i64, n: 1_i64, name: "p1", tags: ["a"] }.into_value()
         );
         Ok(())
     });

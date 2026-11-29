@@ -15,7 +15,9 @@ use crate::query::{BuildOptions, Query, QueryError, TopLevelStatement};
 /// until the end of that block.
 ///
 /// Statement `n`, counting from 0, gives result `n` of the response. A
-/// `LET` takes a slot too: its result is `NONE`.
+/// `LET` takes a slot too: its result is `NONE`. A
+/// [`Statements`](crate::query::Statements) gives one result for each
+/// statement it holds, and the count goes through them.
 ///
 /// Every query built on its own numbers its values from `$qb_0`, so two
 /// queries chained on one SDK call bind one value over the other. A batch is

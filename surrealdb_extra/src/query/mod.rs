@@ -14,7 +14,8 @@
 //!   [`Transaction`] takes them, a [`Block`], an `IF` branch or a subquery
 //!   doesn't.
 //! - Several statements in one query: [`Batch`], and [`Transaction`] for
-//!   `BEGIN` ... `COMMIT` or `CANCEL`.
+//!   `BEGIN` ... `COMMIT` or `CANCEL`; [`Statements`] keeps several
+//!   statements as one piece to put into either, or into a [`Block`].
 //! - Expressions: [`Expr`] for fields, values, parameters, functions,
 //!   objects, arrays, operators and subqueries; [`Field`] with [`GraphStep`]
 //!   for graph paths; [`raw!`] and [`Raw`] for SurrealQL the builders don't
@@ -198,7 +199,8 @@
 //!   give each its own [`BuildOptions::prefix`].
 //! - **Results:** in a [`Batch`], statement `n` (counting from 0) is result
 //!   `n` of the response; in a [`Transaction`], `BEGIN` takes a result, so
-//!   it is result `n + 1`. A `LET` takes a result slot like any statement.
+//!   it is result `n + 1`. A `LET` takes a result slot like any statement,
+//!   and a [`Statements`] one for each statement it holds.
 //! - **`UPSERT`:** on a table target, an [`Upsert`] whose `WHERE` matches
 //!   nothing creates one record. A record id that doesn't exist is created,
 //!   and an existing record that fails the `WHERE` is left unchanged. Without a
@@ -206,9 +208,14 @@
 //!   of the existing ones.
 //! - **`RETURN`:** at the top level of a batch, [`Return`] is one more
 //!   result and later statements still run. In an `IF` block it ends the
-//!   block with its value; in a `FOR` body it stops the loop. In a block
-//!   inside a top-level statement it ends that whole statement: in
-//!   `LET $v = IF true { RETURN 1 }`, `$v` stays `NONE`.
+//!   block with its value; in a `FOR` body it stops the loop. Inside an
+//!   expression it ends the enclosing top-level statement, function body or
+//!   per-row clause value: in `LET $v = IF true { RETURN 1 }`, `$v` stays
+//!   `NONE`. The builders refuse such queries with
+//!   [`QueryError::ReturnInValue`]; an `IF` that is the whole value of a
+//!   per-row clause (`SET`, `WHERE`, a `SELECT` field, a `RETURN` clause, a
+//!   whole document) or of a `RETURN`, or that stands as a statement, may
+//!   hold a `RETURN`.
 //! - **`LIVE` on a parameter:** the table must exist when [`Live`] runs,
 //!   and a parameter must hold a table, as `type::table('person')` gives;
 //!   a string fails.
@@ -235,7 +242,7 @@ pub use sql_writer::escape_name;
 pub use statement::{
     Batch, Block, Break, Continue, Create, Delete, Edge, For, If, IfCondition, IfElse, Insert,
     InsertData, InsertFields, InsertInto, InsertRows, InsertValue, Kill, Let, Live, LiveFields,
-    OpenTransaction, Relate, Return, Select, SelectFields, Sleep, Statement, Throw,
+    OpenTransaction, Relate, Return, Select, SelectFields, Sleep, Statement, Statements, Throw,
     TopLevelStatement, Transaction, Update, Upsert,
 };
 

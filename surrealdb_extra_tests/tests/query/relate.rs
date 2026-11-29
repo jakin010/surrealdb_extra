@@ -556,3 +556,20 @@ fn a_plain_relate_to_an_existing_edge_id_with_the_same_ends_updates_it() {
         Ok(())
     });
 }
+
+#[test]
+fn content_with_an_object_expression_sets_computed_edge_fields() {
+    run(async {
+        let db = seeded().await?;
+        let query = Relate::new(person(1), "likes", person(2))
+            .content(Expr::object([("weight", Expr::value(1) + 2)]))
+            .returning(Returning::value(Expr::field("weight")))
+            .build()?;
+        assert_eq!(
+            query.sql(),
+            "RELATE $qb_0->likes->$qb_1 CONTENT { weight: $qb_2 + $qb_3 } RETURN VALUE weight"
+        );
+        assert_eq!(fetch::<Value>(&db, query).await?, vec![3_i64].into_value());
+        Ok(())
+    });
+}

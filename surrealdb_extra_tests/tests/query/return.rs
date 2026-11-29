@@ -2,7 +2,8 @@ use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
 use surrealdb::types::{RecordId, SurrealValue, Value};
 use surrealdb_extra::query::{
-    Batch, Block, Create, Expr, Field, If, Let, Order, QueryError, Return, Select,
+    Batch, Block, Create, Delete, Expr, Field, For, If, IntoExpr, Let, Order, QueryError, Raw,
+    Return, Returning, Select, Statements, Throw, Update, Upsert,
 };
 
 use crate::embedded_db::{assert_variables, fetch, fresh, results, run};
@@ -267,21 +268,34 @@ fn a_return_in_an_if_branch_ends_the_block_with_its_value() {
     });
 }
 
-/// E-9: the `RETURN` ends the `LET` itself, so `$v` stays unset.
+/// F-003/R-14: SurrealDB ends the `LET` itself at that `RETURN`, so `$v`
+/// stays unset; the builder refuses the query.
 #[test]
-fn a_return_in_an_if_assigned_by_let_ends_the_let_and_leaves_the_variable_unset() {
+fn a_return_in_an_if_assigned_by_let_fails_to_build_naming_let() {
+    let error = Batch::new()
+        .statement(Let::new("v", If::when(true).then(Return::new(1))))
+        .statement(Return::new(Expr::param("v")))
+        .build()
+        .unwrap_err();
+    assert!(
+        matches!(error, QueryError::ReturnInValue { clause: "let", .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "`RETURN` inside an `IF` used as a value in `let` ends the enclosing statement or clause value; \
+         end the branch with the value instead"
+    );
+}
+
+/// What SurrealDB 4.0 does with the query the builder refuses: the `LET`'s
+/// result is `1`, `$v` stays `NONE`, and later statements still run.
+#[test]
+fn surrealdb_ends_the_let_at_a_return_in_an_if_and_leaves_the_variable_unset() {
     run(async {
         let db = fresh().await?;
-        let batch = Batch::new()
-            .statement(Let::new("v", If::when(true).then(Return::new(1))))
-            .statement(Return::new(Expr::param("v")))
-            .statement(Return::new(5))
-            .build()?;
-        assert_eq!(
-            batch.sql(),
-            "LET $v = (IF $qb_0 { RETURN $qb_1 }); RETURN $v; RETURN $qb_2;"
-        );
-        let values = results(&db, batch).await?;
+        let query = Raw::new("LET $v = (IF true { RETURN 1 }); RETURN $v; RETURN 5;").build()?;
+        let values = results(&db, query).await?;
         assert_eq!(
             values,
             vec![1_i64.into_value(), Value::None, 5_i64.into_value()]
@@ -327,4 +341,392 @@ fn a_return_is_clone_send_sync_and_debug_hides_values() {
     let debug = format!("{:?}", statement.clone());
     assert!(!debug.contains("hunter2"), "{debug}");
     assert!(debug.contains("friend"), "{debug}");
+}
+
+/// `IF true { RETURN value }`, an `IF` whose branch ends with a `RETURN`.
+fn returning_if(value: impl surrealdb_extra::query::IntoExpr) -> If {
+    If::when(true).then(Return::new(value))
+}
+
+fn return_in_value_clause(error: &QueryError) -> Option<&'static str> {
+    match error {
+        QueryError::ReturnInValue { clause, .. } => Some(clause),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_return_in_an_if_used_as_a_value_fails_naming_the_clause_it_sits_in() {
+    let cases: Vec<(&str, Result<surrealdb_extra::query::Query, QueryError>)> = vec![
+        ("let", Let::new("v", returning_if(1)).build()),
+        (
+            "return",
+            Return::new(Expr::value(1) + returning_if(1)).build(),
+        ),
+        (
+            "return",
+            Return::new(Expr::array([
+                Expr::subquery(returning_if(1)),
+                Expr::value(2),
+            ]))
+            .build(),
+        ),
+        (
+            "value",
+            Select::value(Expr::function(
+                "string::concat",
+                [Expr::subquery(returning_if("a")), Expr::value("b")],
+            ))
+            .from("p")
+            .build(),
+        ),
+        (
+            "value",
+            Select::value(Expr::field("tags").method("concat", [returning_if(1)]))
+                .from("p")
+                .build(),
+        ),
+        (
+            "value",
+            Select::value(Expr::subquery(returning_if("a")).call_method("len"))
+                .from("p")
+                .build(),
+        ),
+        (
+            "merge",
+            Update::new("p")
+                .merge(Expr::object([("m", returning_if(4))]))
+                .build(),
+        ),
+        (
+            "set",
+            Update::new("p")
+                .set("n", Expr::value(1) + returning_if(5))
+                .build(),
+        ),
+        (
+            "if",
+            If::when(returning_if(true)).then(Expr::value(1)).build(),
+        ),
+        (
+            "for",
+            For::new("x", returning_if(Expr::array([1, 2])), Expr::param("x")).build(),
+        ),
+        ("throw", Throw::new(returning_if("boom")).build()),
+        (
+            "from",
+            Select::all()
+                .from(returning_if(Expr::inline(RecordId::new("p", 1))))
+                .build(),
+        ),
+        (
+            "where",
+            Select::all()
+                .from("p")
+                .condition(Expr::field("n").eq(returning_if(1)))
+                .build(),
+        ),
+        (
+            "relate",
+            surrealdb_extra::query::Relate::new(
+                returning_if(Expr::param("a")),
+                "likes",
+                Expr::param("b"),
+            )
+            .build(),
+        ),
+        (
+            "value",
+            surrealdb_extra::query::Insert::into("p")
+                .value(returning_if(Expr::object([("n", 1)])))
+                .build(),
+        ),
+        (
+            "let",
+            Let::new(
+                "v",
+                If::when(true).then(
+                    Block::new()
+                        .statement(For::new("x", Expr::array([1]), Return::new(3)))
+                        .statement(Expr::value(4)),
+                ),
+            )
+            .build(),
+        ),
+        (
+            "let",
+            Let::new(
+                "v",
+                If::when(true).then(
+                    Block::new()
+                        .statement(returning_if(3))
+                        .statement(Expr::value(4)),
+                ),
+            )
+            .build(),
+        ),
+        (
+            "let",
+            Let::new(
+                "v",
+                If::when(true).then(Block::new().value(returning_if(3))),
+            )
+            .build(),
+        ),
+        (
+            "let",
+            Let::new(
+                "v",
+                If::when(true).then(Statements::new().statement(Return::new(3))),
+            )
+            .build(),
+        ),
+        (
+            "let",
+            Let::new("v", returning_if(1).otherwise(Expr::value(2))).build(),
+        ),
+        ("let", Let::new("v", Expr::group(returning_if(1))).build()),
+        (
+            "where",
+            surrealdb_extra::query::Live::all()
+                .from("p")
+                .condition(Expr::field("n").eq(returning_if(1)))
+                .build(),
+        ),
+        (
+            "patch",
+            Update::new("p")
+                .patch(Expr::array([Expr::object([("value", returning_if(1))])]))
+                .build(),
+        ),
+        (
+            "replace",
+            Update::new("p")
+                .replace(Expr::object([("n", returning_if(1))]))
+                .build(),
+        ),
+        (
+            "values",
+            surrealdb_extra::query::Insert::into("p")
+                .fields(["n"])
+                .values([returning_if(1)])
+                .build(),
+        ),
+        ("expression", (Expr::value(1) + returning_if(1)).build()),
+    ];
+    for (clause, built) in cases {
+        let error = built.expect_err(clause);
+        assert_eq!(return_in_value_clause(&error), Some(clause), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "`RETURN` inside an `IF` used as a value in `{clause}` ends the enclosing statement or clause value; \
+                 end the branch with the value instead"
+            )
+        );
+    }
+}
+
+/// A fresh database with `p:1` (`n = 1`) and `p:2` (`n = 2`).
+async fn numbers() -> Result<Surreal<Db>, surrealdb::Error> {
+    let db = fresh().await?;
+    db.query("CREATE p:1 SET n = 1; CREATE p:2 SET n = 2;")
+        .await?
+        .check()?;
+    Ok(db)
+}
+
+/// Builds, runs on a fresh `numbers()` database and gives the first result.
+async fn first_result(
+    query: Result<surrealdb_extra::query::Query, QueryError>, sql: &str,
+) -> Result<Value, crate::embedded_db::TestError> {
+    let query = query?;
+    assert_eq!(query.sql(), sql);
+    let db = numbers().await?;
+    Ok(results(&db, query).await?.remove(0))
+}
+
+fn p(key: i64) -> RecordId {
+    RecordId::new("p", key)
+}
+
+#[test]
+fn a_return_in_an_if_that_is_a_whole_per_row_value_builds_and_gives_the_returned_value() {
+    run(async {
+        let cases: Vec<(
+            Result<surrealdb_extra::query::Query, QueryError>,
+            &str,
+            Value,
+        )> = vec![
+            (
+                Update::new(p(1))
+                    .set("n", returning_if(5).otherwise(Expr::value(6)))
+                    .returning(Returning::value(Expr::field("n")))
+                    .build(),
+                "UPDATE $qb_0 SET n = (IF $qb_1 { RETURN $qb_2 } ELSE { $qb_3 }) RETURN VALUE n",
+                vec![5_i64].into_value(),
+            ),
+            (
+                Update::new(p(1))
+                    .set_add("n", returning_if(5))
+                    .returning(Returning::value(Expr::field("n")))
+                    .build(),
+                "UPDATE $qb_0 SET n += (IF $qb_1 { RETURN $qb_2 }) RETURN VALUE n",
+                vec![6_i64].into_value(),
+            ),
+            (
+                Update::new(p(1))
+                    .set("n", Expr::group(returning_if(5)))
+                    .returning(Returning::value(Expr::field("n")))
+                    .build(),
+                "UPDATE $qb_0 SET n = (IF $qb_1 { RETURN $qb_2 }) RETURN VALUE n",
+                vec![5_i64].into_value(),
+            ),
+            (
+                Select::value(returning_if(7)).from(p(1)).build(),
+                "SELECT VALUE (IF $qb_0 { RETURN $qb_1 }) FROM $qb_2",
+                vec![7_i64].into_value(),
+            ),
+            (
+                Select::fields([
+                    surrealdb_extra::query::Selection::expr(returning_if(7)).alias("x")
+                ])
+                .from(p(1))
+                .build(),
+                "SELECT (IF $qb_0 { RETURN $qb_1 }) AS x FROM $qb_2",
+                vec![surrealdb::types::object! { x: 7_i64 }].into_value(),
+            ),
+            (
+                Select::value(Expr::field("n"))
+                    .from("p")
+                    .condition(
+                        If::when(Expr::field("n").eq(1))
+                            .then(Return::new(true))
+                            .otherwise(Expr::value(false)),
+                    )
+                    .build(),
+                "SELECT VALUE n FROM p WHERE (IF n = $qb_0 { RETURN $qb_1 } ELSE { $qb_2 })",
+                vec![1_i64].into_value(),
+            ),
+            (
+                Update::new("p")
+                    .set("seen", true)
+                    .condition(
+                        If::when(Expr::field("n").eq(2))
+                            .then(Return::new(true))
+                            .otherwise(Expr::value(false)),
+                    )
+                    .returning(Returning::value(Expr::field("n")))
+                    .build(),
+                "UPDATE p SET seen = $qb_0 WHERE (IF n = $qb_1 { RETURN $qb_2 } ELSE { $qb_3 }) RETURN VALUE n",
+                vec![2_i64].into_value(),
+            ),
+            (
+                Upsert::new(p(1))
+                    .set("seen", true)
+                    .condition(returning_if(true))
+                    .returning(Returning::value(Expr::field("seen")))
+                    .build(),
+                "UPSERT $qb_0 SET seen = $qb_1 WHERE (IF $qb_2 { RETURN $qb_3 }) RETURN VALUE seen",
+                vec![true].into_value(),
+            ),
+            (
+                Delete::new("p")
+                    .condition(
+                        If::when(Expr::field("n").eq(1))
+                            .then(Return::new(true))
+                            .otherwise(Expr::value(false)),
+                    )
+                    .returning(Returning::Before)
+                    .build(),
+                "DELETE p WHERE (IF n = $qb_0 { RETURN $qb_1 } ELSE { $qb_2 }) RETURN BEFORE",
+                vec![surrealdb::types::object! { id: p(1), n: 1_i64 }].into_value(),
+            ),
+            (
+                Update::new(p(1))
+                    .set("seen", 2)
+                    .returning(Returning::value(returning_if(9)))
+                    .build(),
+                "UPDATE $qb_0 SET seen = $qb_1 RETURN VALUE (IF $qb_2 { RETURN $qb_3 })",
+                vec![9_i64].into_value(),
+            ),
+            (
+                Update::new(p(1))
+                    .set("seen", 2)
+                    .returning(Returning::fields([
+                        surrealdb_extra::query::Selection::expr(returning_if(9)).alias("x"),
+                    ]))
+                    .build(),
+                "UPDATE $qb_0 SET seen = $qb_1 RETURN (IF $qb_2 { RETURN $qb_3 }) AS x",
+                vec![surrealdb::types::object! { x: 9_i64 }].into_value(),
+            ),
+            (
+                Create::new(p(3))
+                    .content(returning_if(Expr::object([("a", 1)])))
+                    .returning(Returning::value(Expr::field("a")))
+                    .build(),
+                "CREATE $qb_0 CONTENT (IF $qb_1 { RETURN { a: $qb_2 } }) RETURN VALUE a",
+                vec![1_i64].into_value(),
+            ),
+            (
+                Update::new(p(1))
+                    .merge(returning_if(Expr::object([("a", 1)])))
+                    .returning(Returning::value(Expr::field("a")))
+                    .build(),
+                "UPDATE $qb_0 MERGE (IF $qb_1 { RETURN { a: $qb_2 } }) RETURN VALUE a",
+                vec![1_i64].into_value(),
+            ),
+            (
+                surrealdb_extra::query::Insert::into("p")
+                    .value(Expr::object([("id", 1)]))
+                    .on_duplicate_set("n", returning_if(8))
+                    .returning(Returning::value(Expr::field("n")))
+                    .build(),
+                "INSERT INTO p { id: $qb_0 } ON DUPLICATE KEY UPDATE n = (IF $qb_1 { RETURN $qb_2 }) RETURN VALUE n",
+                vec![8_i64].into_value(),
+            ),
+            (
+                Return::new(returning_if(1).otherwise(Expr::value(2))).build(),
+                "RETURN (IF $qb_0 { RETURN $qb_1 } ELSE { $qb_2 })",
+                1_i64.into_value(),
+            ),
+            (
+                Batch::new().statement(returning_if(1).into_expr()).build(),
+                "(IF $qb_0 { RETURN $qb_1 });",
+                1_i64.into_value(),
+            ),
+            (
+                Expr::subquery(returning_if(1)).build(),
+                "(IF $qb_0 { RETURN $qb_1 })",
+                1_i64.into_value(),
+            ),
+            (
+                If::when(true)
+                    .then(Block::new().value(returning_if(3)))
+                    .build(),
+                "IF $qb_0 { (IF $qb_1 { RETURN $qb_2 }) }",
+                3_i64.into_value(),
+            ),
+            (
+                Update::new(p(1))
+                    .set(
+                        "n",
+                        If::when(true).then(
+                            Block::new()
+                                .statement(Update::new(p(2)).set("n", returning_if(20)))
+                                .statement(Return::new(3)),
+                        ),
+                    )
+                    .returning(Returning::value(Expr::field("n")))
+                    .build(),
+                "UPDATE $qb_0 SET n = (IF $qb_1 { UPDATE $qb_2 SET n = (IF $qb_3 { RETURN $qb_4 }); \
+                 RETURN $qb_5 }) RETURN VALUE n",
+                vec![3_i64].into_value(),
+            ),
+        ];
+        for (query, sql, expected) in cases {
+            assert_eq!(first_result(query, sql).await?, expected, "{sql}");
+        }
+        Ok(())
+    });
 }

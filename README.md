@@ -145,6 +145,19 @@ let query = Upsert::new(RecordId::new("person", "tobie"))
 assert_eq!(query.sql(), "UPSERT $qb_0 SET name = $qb_1, visits += $qb_2 RETURN AFTER TIMEOUT 2s");
 ```
 
+`CONTENT`, `MERGE`, `PATCH` and `REPLACE` take a value, bound as one variable, or an expression that reads the record.
+
+```rust
+use surrealdb_extra::query::{Expr, Update};
+use surrealdb_extra::types::RecordId;
+
+let query = Update::new(RecordId::new("person", "tobie"))
+    .merge(Expr::object([("visits", Expr::field("visits") + 1)]))
+    .build()
+    .unwrap();
+assert_eq!(query.sql(), "UPDATE $qb_0 MERGE { visits: visits + $qb_1 }");
+```
+
 `Insert` takes one value (an object or an array of objects) or rows of `VALUES`. In `ON DUPLICATE KEY UPDATE`, `$input` is the document being inserted.
 
 ```rust
@@ -229,7 +242,21 @@ let query = Sleep::new(Duration::from_millis(500)).build().unwrap();
 assert_eq!(query.sql(), "SLEEP 500ms");
 ```
 
-At the top level of a batch, `RETURN` is one more result and later statements still run. In an `IF` block it ends the block with its value, and in a `FOR` body it stops the loop.
+At the top level of a batch, `RETURN` is one more result and later statements still run. In an `IF` block it ends the block with its value, and in a `FOR` body it stops the loop. Inside an expression it ends the enclosing top-level statement, function body or per-row clause value, so `LET $v = IF true { RETURN 1 }` leaves `$v` as `NONE`. The builders refuse a `RETURN` in an `IF` used as a value where that gives a wrong value; an `IF` that is the whole value of a per-row clause (`SET`, `WHERE`, a `SELECT` field, a `RETURN` clause, a whole document) or of a `RETURN`, or that stands as a statement, may hold one.
+
+```rust
+use surrealdb_extra::query::{Expr, If, Let, QueryError, Return, Update};
+use surrealdb_extra::types::RecordId;
+
+let error = Let::new("v", If::when(true).then(Return::new(1))).build().unwrap_err();
+assert!(matches!(error, QueryError::ReturnInValue { clause: "let", .. }));
+
+let query = Update::new(RecordId::new("person", 1))
+    .set("rank", If::when(Expr::field("score").gt(10)).then(Return::new("gold")).otherwise(Expr::value("none")))
+    .build()
+    .unwrap();
+assert_eq!(query.sql(), "UPDATE $qb_0 SET rank = (IF score > $qb_1 { RETURN $qb_2 } ELSE { $qb_3 })");
+```
 
 ### Live queries
 
@@ -255,7 +282,7 @@ The table must exist when `LIVE` runs. A parameter must hold a table, as `type::
 
 ### More expressions
 
-`Expr::object` and `Expr::call` build objects and function calls, `nullish_or` writes `??`, and `GraphStep` gives a graph step a condition, a limit or an alias.
+`Expr::object` and `Expr::call` build objects and function calls, `nullish_or` writes `??`, `Expr::group` puts a value in parentheses, `method` and `call_method` write method calls (a keyword name such as `uppercase` renders in backticks), and `GraphStep` gives a graph step a condition, a limit or an alias.
 
 ```rust
 use std::time::Duration;
@@ -272,6 +299,13 @@ assert_eq!(query.sql(), "{ code_hash: crypto::sha256($code), expires_at: time::n
 
 let query = Expr::field("recovery_key_secret").nullish_or(1).build().unwrap();
 assert_eq!(query.sql(), "recovery_key_secret ?? $qb_0");
+
+// A group applies the index to the whole path; bare, it applies to each element.
+let query = Expr::group(Expr::field("items").part("tags")).index(0).build().unwrap();
+assert_eq!(query.sql(), "(items.tags)[0]");
+
+let query = Expr::param("list").method("slice", [1, 3]).call_method("len").build().unwrap();
+assert_eq!(query.sql(), "$list.slice($qb_0, $qb_1).len()");
 
 let path = Field::graph()
     .outgoing(GraphStep::from("manages").condition(Expr::field("role").eq("owner")))
@@ -324,6 +358,18 @@ assert_eq!(
 ```
 
 `BEGIN` is a result of its own, so statement `n` (counting from 0) is result `n + 1` of the response. `Batch` sends several statements as one query without a transaction; there statement `n` is result `n`. A `LET` takes a result slot like any statement.
+
+`Statements` keeps several statements as one piece to reuse in a batch, a transaction or a block. They render flat, share the query's numbering, and each is one result.
+
+```rust
+use surrealdb_extra::query::{Batch, Expr, Let, Select, Statements, Update};
+
+let touch = Statements::new()
+    .statement(Let::new("now", Expr::call("time::now")))
+    .statement(Update::new("device").set("seen", Expr::param("now")));
+let query = Batch::new().statement(touch).statement(Select::all().from("device")).build().unwrap();
+assert_eq!(query.sql(), "LET $now = time::now(); UPDATE device SET seen = $now; SELECT * FROM device;");
+```
 
 ### Raw fragments
 

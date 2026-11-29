@@ -20,11 +20,19 @@ use crate::query::{BuildOptions, Expr, Field, IntoExpr, Query, QueryError, State
 /// - In a block nested inside a top-level statement it ends that whole
 ///   statement.
 ///
-/// The last point has a trap: in `LET $v = IF true { RETURN 1 }`, the
-/// `RETURN` ends the `LET` itself. The `LET`'s result is `1`, but `$v` stays
-/// unset (`NONE`), and the statements after it still run. To give a
-/// variable the value of an `IF`, end the branch with the value instead of
-/// a `RETURN`.
+/// Inside an expression a `RETURN` ends the enclosing top-level statement,
+/// function body or per-row clause value. In `LET $v = IF true { RETURN 1 }`
+/// it ends the `LET` itself: SurrealDB leaves `$v` unset (`NONE`). So
+/// building fails with [`QueryError::ReturnInValue`] when a `Return` sits
+/// in an `IF` used as a value where that gives a wrong value: under an
+/// operator, as an argument, in an array or object, as a `LET` value, an
+/// `IF` condition, a `FOR` range or a `THROW` value. It builds where the
+/// `IF` is the whole value of a per-row clause (a `SET` value, `WHERE`, a
+/// `SELECT` field or `VALUE`, a `RETURN` clause, a whole `CONTENT`,
+/// `MERGE`, `PATCH` or `REPLACE` document) or of a `RETURN` statement, and
+/// where the `IF` stands as a statement. Earlier versions built these
+/// queries. To give a variable the value of an `IF`, end the branch with
+/// the value instead of a `RETURN`.
 ///
 /// ```
 /// use surrealdb_extra::query::{Expr, Return};
@@ -137,8 +145,11 @@ impl Sealed for Return {
         reason = "only this crate implements or calls it; outside the crate the trait can't be named"
     )]
     fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
+        if let Some(clause) = writer.if_value_clause() {
+            return Err(QueryError::ReturnInValue { clause });
+        }
         writer.push_str("RETURN ");
-        self.value.render(writer, "return")?;
+        self.value.render_whole_value(writer, "return")?;
         if let Some(fetch) = &self.fetch {
             writer.push_str(" FETCH ");
             Field::render_all(fetch, writer, "fetch")?;

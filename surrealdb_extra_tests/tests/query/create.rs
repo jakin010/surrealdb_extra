@@ -2,9 +2,10 @@ use std::time::Duration;
 
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
-use surrealdb::types::{Object, RecordId, SurrealValue, Value};
+use surrealdb::types::{Object, RecordId, SurrealValue, Value, object};
 use surrealdb_extra::query::{
-    Assign, Content, Create, Expr, NoData, Query, QueryError, Returning, Selection,
+    Assign, Batch, Content, Create, Expr, Field, Let, NoData, Query, QueryError, Returning,
+    Selection,
 };
 
 use crate::embedded_db::{fresh, run};
@@ -337,4 +338,83 @@ fn every_create_state_is_send_and_sync() {
     assert_send_sync::<Create<NoData>>();
     assert_send_sync::<Create<Assign>>();
     assert_send_sync::<Create<Content>>();
+}
+
+#[test]
+fn content_with_a_parameter_creates_the_record_from_it() {
+    run(async {
+        let db = fresh().await?;
+        let query = Batch::new()
+            .statement(Let::new("doc", object! { name: "Param" }))
+            .statement(Create::new(RecordId::new("person", "c")).content(Expr::param("doc")))
+            .build()?;
+        assert_eq!(query.sql(), "LET $doc = $qb_0; CREATE $qb_1 CONTENT $doc;");
+        let (sql, variables) = query.into_parts();
+        let mut response = db.query(sql).bind(variables).await?.check()?;
+        let created: Value = response.take(1)?;
+        assert_eq!(
+            created,
+            vec![object! { id: RecordId::new("person", "c"), name: "Param" }].into_value()
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn content_with_an_object_expression_computes_the_record() {
+    let query = Create::new("person")
+        .only()
+        .content(Expr::object([
+            ("n", Expr::value(2) * 3),
+            ("name", Expr::value("e")),
+        ]))
+        .returning(Returning::value(Expr::field("n")))
+        .build()
+        .unwrap();
+    assert_eq!(
+        query.sql(),
+        "CREATE ONLY person CONTENT { n: $qb_0 * $qb_1, name: $qb_2 } RETURN VALUE n"
+    );
+    run(async move {
+        let db = fresh().await?;
+        assert_eq!(execute(&db, query).await?, 6_i64.into_value());
+        Ok(())
+    });
+}
+
+#[test]
+fn content_with_an_empty_object_creates_an_empty_record() {
+    let query = Create::new(RecordId::new("person", "d"))
+        .content(Expr::object(Vec::<(&str, Expr)>::new()))
+        .build()
+        .unwrap();
+    assert_eq!(query.sql(), "CREATE $qb_0 CONTENT {}");
+    run(async move {
+        let db = fresh().await?;
+        assert_eq!(
+            execute(&db, query).await?,
+            vec![object! { id: RecordId::new("person", "d") }].into_value()
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn content_with_a_field_fails_when_it_runs_because_the_record_has_no_fields_yet() {
+    let query = Create::new("person")
+        .content(Field::new("sub"))
+        .build()
+        .unwrap();
+    assert_eq!(query.sql(), "CREATE person CONTENT sub");
+    run(async move {
+        let db = fresh().await?;
+        let error = execute(&db, query).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Cannot use NONE in a CONTENT clause"),
+            "{error}"
+        );
+        Ok(())
+    });
 }

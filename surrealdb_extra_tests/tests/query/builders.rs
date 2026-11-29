@@ -6,8 +6,8 @@ use surrealdb_extra::query::{
     Assign, Batch, Block, Break, BuildOptions, Content, Continue, Create, Delete, Document, Edge,
     Expr, For, GraphStep, If, IfCondition, IfElse, Insert, InsertFields, InsertInto, InsertRows,
     InsertValue, Kill, Let, Live, LiveFields, NoData, OpenTransaction, Query, QueryError, Raw,
-    Relate, Return, Select, SelectFields, Sleep, TableRef, Throw, Transaction, Unset, Update,
-    Upsert,
+    Relate, Return, Select, SelectFields, Sleep, Statements, TableRef, Throw, Transaction, Unset,
+    Update, Upsert,
 };
 
 const SECRET: &str = "hunter2";
@@ -48,6 +48,7 @@ fn query_expr_and_every_builder_are_send_and_sync() {
     assert_send_sync::<Block>();
     assert_send_sync::<Throw>();
     assert_send_sync::<Batch>();
+    assert_send_sync::<Statements>();
     assert_send_sync::<OpenTransaction>();
     assert_send_sync::<Transaction>();
 }
@@ -70,6 +71,7 @@ fn query_expr_and_every_builder_are_clone() {
     assert_clone::<Block>();
     assert_clone::<Throw>();
     assert_clone::<Batch>();
+    assert_clone::<Statements>();
     assert_clone::<OpenTransaction>();
     assert_clone::<Transaction>();
 }
@@ -119,6 +121,14 @@ fn debug_of_query_expr_and_every_builder_shows_no_bound_value() -> Result<(), Qu
         assert_redacted(name, debug);
     }
     assert_redacted("Transaction", &format!("{transaction:#?}"));
+    let statements = Statements::new()
+        .statement(r#let.clone())
+        .statement(throw.clone());
+    assert_redacted("Statements", &format!("{statements:#?}"));
+    assert_redacted(
+        "Statements",
+        &format!("{:?}", Statements::default().statement(update)),
+    );
     Ok(())
 }
 

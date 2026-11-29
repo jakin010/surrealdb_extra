@@ -9,7 +9,8 @@ use crate::query::{Block, BuildOptions, Expr, If, IntoExpr, Query, QueryError, S
 /// no more branches.
 ///
 /// Used as an expression or a target, it renders in parentheses, and its
-/// values number on from the outer query's.
+/// values number on from the outer query's. A `RETURN` in a branch follows
+/// the rule [`If`](crate::query::If) describes.
 ///
 /// `Debug` prints each bound value as `<redacted>`.
 ///
@@ -111,13 +112,13 @@ impl Statement for IfElse {}
 
 impl IntoExpr for IfElse {
     fn into_expr(self) -> Expr {
-        Expr::from_statement(self)
+        Expr::from_conditional_statement(self)
     }
 }
 
 impl From<IfElse> for Target {
     fn from(statement: IfElse) -> Self {
-        Self::from(Expr::from_statement(statement))
+        Self::from(Expr::from_conditional_statement(statement))
     }
 }
 

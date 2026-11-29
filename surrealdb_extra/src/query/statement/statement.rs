@@ -8,8 +8,9 @@ use crate::query::sql_writer::SqlWriter;
 ///
 /// These types implement it: `Select`, `Create<D>`, `Update<D>`,
 /// `Upsert<D>`, `Delete`, `Insert<D>`, `Relate<D>`, `Let`, `If`, `IfElse`,
-/// `For`, `Break`, `Continue`, `Return`, `Throw`, `Sleep`, `Expr` and
-/// `Raw`. `Live`, `Kill`, `Transaction` and `Batch` don't: `Live` and
+/// `For`, `Break`, `Continue`, `Return`, `Throw`, `Sleep`, `Statements`,
+/// `Expr` and `Raw`. `Statements` goes into a block but is not an
+/// expression. `Live`, `Kill`, `Transaction` and `Batch` don't: `Live` and
 /// `Kill` go only at the top level of a query, and `Transaction` and
 /// `Batch` don't nest inside each other.
 ///

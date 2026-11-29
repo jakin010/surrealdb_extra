@@ -389,7 +389,7 @@ impl Sealed for Select {
         }
         if let Some(condition) = &self.condition {
             writer.push_str(" WHERE ");
-            condition.render(writer, "where")?;
+            condition.render_whole_value(writer, "where")?;
         }
         if let Some(split) = &self.split {
             writer.push_str(" SPLIT ");

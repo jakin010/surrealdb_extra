@@ -82,6 +82,43 @@ pub enum QueryError {
     /// A batch has no statements.
     #[non_exhaustive]
     EmptyBatch,
+    /// A [`Statements`](crate::query::Statements) has no statements.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::{Batch, QueryError, Statements};
+    ///
+    /// let error = Batch::new().statement(Statements::new()).build().unwrap_err();
+    /// assert!(matches!(error, QueryError::EmptyStatements { .. }));
+    /// ```
+    #[non_exhaustive]
+    EmptyStatements,
+    /// A [`Return`](crate::query::Return) inside an `IF` used as a value,
+    /// where SurrealDB ends the enclosing top-level statement, or the value
+    /// of the per-row clause it sits in, instead of giving the `IF` the
+    /// returned value: under an operator, as an argument, in an array or
+    /// object, as a `LET` value, an `IF` condition, a `FOR` range or a
+    /// `THROW` value, and the like.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::{Expr, If, Let, QueryError, Return};
+    ///
+    /// let error = Let::new("v", If::when(true).then(Return::new(1))).build().unwrap_err();
+    /// assert!(matches!(error, QueryError::ReturnInValue { clause: "let", .. }));
+    /// let fine = Let::new("v", If::when(true).then(Expr::value(1))).build();
+    /// assert!(fine.is_ok());
+    /// ```
+    ///
+    /// An `IF` that is the whole value of a per-row clause (a `SET` value,
+    /// `WHERE`, a `SELECT` field or `VALUE`, a `RETURN` clause, a whole
+    /// `CONTENT`, `MERGE`, `PATCH` or `REPLACE` document), of a `RETURN`
+    /// statement, or that stands as a statement, may hold a `RETURN`.
+    /// Earlier versions built these queries, and SurrealDB gave the wrong
+    /// value, such as `NONE` for `$v` after `LET $v = IF c { RETURN 1 }`.
+    #[non_exhaustive]
+    ReturnInValue {
+        /// The clause the `IF` sits in, such as `let`, `set` or `if`.
+        clause: &'static str,
+    },
     /// A row of values has a different length than the field list.
     #[non_exhaustive]
     RowLength {
@@ -165,6 +202,14 @@ impl fmt::Display for QueryError {
             Self::EmptyBatch => {
                 formatter.write_str("empty batch, which needs at least one statement")
             }
+            Self::EmptyStatements => {
+                formatter.write_str("empty `Statements`, which needs at least one statement")
+            }
+            Self::ReturnInValue { clause } => write!(
+                formatter,
+                "`RETURN` inside an `IF` used as a value in `{clause}` ends the enclosing statement or clause value; \
+                 end the branch with the value instead"
+            ),
             Self::RowLength {
                 expected,
                 found,

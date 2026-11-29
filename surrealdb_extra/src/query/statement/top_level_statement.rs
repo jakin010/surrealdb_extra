@@ -13,7 +13,8 @@ use super::statement::sealed;
 /// [`Block`](crate::query::Block), an `IF` branch or a subquery doesn't.
 ///
 /// `Transaction` and `Batch` don't implement it, so neither nests inside the
-/// other.
+/// other. To reuse several statements inside both, keep them in a
+/// [`Statements`](crate::query::Statements).
 ///
 /// The trait is sealed: only this crate implements it.
 ///

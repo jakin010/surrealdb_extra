@@ -24,7 +24,9 @@ use crate::query::{BuildOptions, Query, QueryError};
 /// # Results
 ///
 /// `BEGIN` and `COMMIT` or `CANCEL` are results too, so statement `n`
-/// (from 0) is result `n + 1`. A `LET` takes a result like any statement.
+/// (from 0) is result `n + 1`. A `LET` takes a result like any statement,
+/// and a [`Statements`](crate::query::Statements) one for each statement it
+/// holds.
 ///
 /// - A committed transaction keeps its changes.
 /// - A cancelled transaction discards them, and each statement's result is

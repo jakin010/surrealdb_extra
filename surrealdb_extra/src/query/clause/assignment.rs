@@ -67,7 +67,7 @@ impl Assignment {
             Operator::Subtract => " -= ",
             Operator::AddUnique => " +?= ",
         });
-        self.value.render(writer, clause)
+        self.value.render_whole_value(writer, clause)
     }
 
     fn new(field: impl Into<Field>, operator: Operator, value: impl IntoExpr) -> Self {

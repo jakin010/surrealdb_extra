@@ -26,6 +26,9 @@ use crate::types::{SurrealValue, ToSql, Value};
 /// | `Expr::object([("a", 1)])` | `{ a: $qb_0 }` |
 /// | `Expr::array([1, 2])` | `[$qb_0, $qb_1]` |
 /// | `Expr::value(record).outgoing("likes")` | `$qb_0->likes` |
+/// | `Expr::group(Expr::field("items").part("tags")).index(0)` | `(items.tags)[0]` |
+/// | `Expr::param("list").method("slice", [1, 3])` | `$list.slice($qb_0, $qb_1)` |
+/// | `Expr::field("tags").call_method("len")` | `tags.len()` |
 /// | `Expr::field("age").gte(18).and(Expr::field("active"))` | `age >= $qb_0 AND active` |
 /// | `Expr::field("price") * Expr::field("quantity") + 5` | `price * quantity + $qb_0` |
 /// | `!Expr::field("active")` | `!active` |
@@ -91,9 +94,20 @@ enum Node {
     },
     Not(Box<Expr>),
     Raw(Raw),
-    Subquery(Arc<dyn NestedStatement>),
+    Subquery {
+        statement: Arc<dyn NestedStatement>,
+        /// An `IF`, whose `RETURN`s end more than the `IF` when it is used
+        /// as a value.
+        is_conditional: bool,
+    },
     Object(Vec<(String, Expr)>),
     Array(Vec<Expr>),
+    Group(Box<Expr>),
+    Method {
+        receiver: Box<Expr>,
+        name: String,
+        args: Vec<Expr>,
+    },
 }
 
 /// A statement that can sit inside an expression. Shared, not copied, on
@@ -246,6 +260,107 @@ impl Expr {
         Self::from_node(Node::Array(
             items.into_iter().map(IntoExpr::into_expr).collect(),
         ))
+    }
+
+    /// The value in parentheses, `(value)`, so that a following
+    /// [`index`](Self::index), [`part`](Self::part), graph step or
+    /// [`method`](Self::method) applies to the whole value, not to each
+    /// element: `Expr::group(Expr::field("items").part("tags")).index(0)`
+    /// renders `(items.tags)[0]`. A nested statement or another group
+    /// already brings its parentheses, and gets no second pair.
+    ///
+    /// On SurrealDB 4.0 grouping changes the result in these cases:
+    ///
+    /// - After a field path over an array, an index, a `[WHERE ..]` filter,
+    ///   a method or a graph step applies to each element. With
+    ///   `$a = [{ b: [1, 2] }, { b: [3, 4] }]`, `$a.b[0]` is `[1, 3]` while
+    ///   `($a.b)[0]` is `[1, 2]`, and `$a.b.len()` is `[2, 2]` while
+    ///   `($a.b).len()` is `2`.
+    /// - After a graph path and a field, an index or a method applies to
+    ///   each element: `->likes->person.n[0]` gives one `NONE` per element,
+    ///   `(->likes->person.n)[0]` the first `n`.
+    /// - A graph step after a grouped graph path gives one array per
+    ///   element, `(->likes->person)->likes->person`, where the bare path
+    ///   gives one flat array.
+    ///
+    /// An index right after a graph path (`->likes->person[0]`), a field
+    /// after a grouped graph path, and `.*` give the same result either
+    /// way. The error of a value inside the group names the clause the
+    /// group sits in.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::Expr;
+    ///
+    /// let first = Expr::group(Expr::field("items").part("tags")).index(0).build()?;
+    /// assert_eq!(first.sql(), "(items.tags)[0]");
+    /// let each = Expr::field("items").part("tags").index(0).build()?;
+    /// assert_eq!(each.sql(), "items.tags[0]");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    pub fn group(value: impl IntoExpr) -> Self {
+        let value = value.into_expr();
+        match value.node {
+            Node::Group(_) | Node::Subquery { .. } => value,
+            node => Self::from_node(Node::Group(Box::new(Self::from_node(node)))),
+        }
+    }
+
+    /// A method call on the expression's value: `receiver.name(arg, arg)`,
+    /// such as `name.trim()` or `$list.slice(1, 3)`. The arguments
+    /// render as any expression, plain values bound in the order of the
+    /// text, after the receiver's.
+    ///
+    /// The name is written as a field part: bare when it is an identifier,
+    /// in backticks when it is a keyword, `NaN`, `Infinity` or no
+    /// identifier. Some method names are keywords and so render in
+    /// backticks, such as `uppercase`, `lowercase`, `split`, `values` and
+    /// `contains`: ``name.`uppercase`()``, which SurrealDB reads as
+    /// `name.uppercase()`. An empty name makes `build`
+    /// fail with [`QueryError::EmptyName`]. A receiver that is an operator
+    /// expression, a [`Raw`] fragment, or a value written into the text as
+    /// a range, an open record-id range or with a leading `-` (`-Infinity`)
+    /// is put in parentheses.
+    ///
+    /// After a field path over an array the method applies to each element:
+    /// `$a.b.len()` gives one length per element. Use
+    /// [`Expr::group`] for the length of the whole path, `($a.b).len()`.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::Expr;
+    ///
+    /// let query = Expr::param("list").method("slice", [1, 3]).call_method("len").build()?;
+    /// assert_eq!(query.sql(), "$list.slice($qb_0, $qb_1).len()");
+    /// let query = (Expr::field("a") + Expr::field("b")).call_method("to_string").build()?;
+    /// assert_eq!(query.sql(), "(a + b).to_string()");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    #[must_use]
+    pub fn method<I>(self, name: impl Into<String>, args: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: IntoExpr,
+    {
+        Self::from_node(Node::Method {
+            receiver: Box::new(self),
+            name: name.into(),
+            args: args.into_iter().map(IntoExpr::into_expr).collect(),
+        })
+    }
+
+    /// A method call without arguments: `receiver.name()`, the short form
+    /// of [`method`](Self::method)`(name, [])`, written and checked as
+    /// [`method`](Self::method) writes and checks it.
+    ///
+    /// ```
+    /// use surrealdb_extra::query::Expr;
+    ///
+    /// let query = Expr::field("tags").call_method("len").build()?;
+    /// assert_eq!(query.sql(), "tags.len()");
+    /// # Ok::<(), surrealdb_extra::query::QueryError>(())
+    /// ```
+    #[must_use]
+    pub fn call_method(self, name: impl Into<String>) -> Self {
+        self.method(name, Vec::<Self>::new())
     }
 
     /// Reads the field `name` of the expression's value: `.name`, escaped
@@ -527,6 +642,7 @@ impl Expr {
     /// [`QueryError::InvalidPrefix`] for an invalid prefix.
     pub fn build_with(self, options: BuildOptions) -> Result<Query, QueryError> {
         let mut writer = SqlWriter::from_options(options)?;
+        writer.mark_whole_value();
         self.render(&mut writer, "expression")?;
         Ok(writer.finish())
     }
@@ -536,7 +652,21 @@ impl Expr {
     pub(crate) fn from_statement(
         statement: impl Statement + fmt::Debug + Send + Sync + 'static,
     ) -> Self {
-        Self::from_node(Node::Subquery(Arc::new(statement)))
+        Self::from_node(Node::Subquery {
+            statement: Arc::new(statement),
+            is_conditional: false,
+        })
+    }
+
+    /// An `IF` statement nested as a value, which
+    /// [`render`](Self::render) tracks for the `RETURN`s inside it.
+    pub(crate) fn from_conditional_statement(
+        statement: impl Statement + fmt::Debug + Send + Sync + 'static,
+    ) -> Self {
+        Self::from_node(Node::Subquery {
+            statement: Arc::new(statement),
+            is_conditional: true,
+        })
     }
 
     /// Writes the expression, or fails on an empty field name or an invalid
@@ -545,6 +675,7 @@ impl Expr {
     pub(crate) fn render(
         &self, writer: &mut SqlWriter, clause: &'static str,
     ) -> Result<(), QueryError> {
+        let whole_value = writer.take_whole_value();
         match &self.node {
             Node::Field(field) => field.render(writer, clause)?,
             Node::Value(value) => writer.push_value(value.clone()),
@@ -596,9 +727,19 @@ impl Expr {
                 operand.render_grouped(writer, clause, operand.is_operation())?;
             }
             Node::Raw(raw) => raw.render(writer)?,
-            Node::Subquery(statement) => {
+            Node::Subquery {
+                statement,
+                is_conditional,
+            } => {
                 writer.push_str("(");
-                Sealed::render(&**statement, writer)?;
+                if *is_conditional && !whole_value {
+                    let outer = writer.replace_if_value_clause(Some(clause));
+                    let rendered = Sealed::render(&**statement, writer);
+                    writer.replace_if_value_clause(outer);
+                    rendered?;
+                } else {
+                    Sealed::render(&**statement, writer)?;
+                }
                 writer.push_str(")");
             }
             Node::Object(pairs) => Self::render_object(pairs, writer, clause)?,
@@ -612,8 +753,69 @@ impl Expr {
                 }
                 writer.push_str("]");
             }
+            Node::Group(inner) => {
+                writer.push_str("(");
+                if whole_value {
+                    writer.mark_whole_value();
+                }
+                inner.render(writer, clause)?;
+                writer.push_str(")");
+            }
+            Node::Method {
+                receiver,
+                name,
+                args,
+            } => {
+                if name.is_empty() {
+                    return Err(QueryError::EmptyName {
+                        kind: "method name",
+                        input: String::new(),
+                        clause,
+                    });
+                }
+                receiver.render_grouped(writer, clause, receiver.is_grouped_receiver(writer))?;
+                writer.push_str(".");
+                writer.push_name(name);
+                writer.push_str("(");
+                for (position, arg) in args.iter().enumerate() {
+                    if position > 0 {
+                        writer.push_str(", ");
+                    }
+                    arg.render(writer, clause)?;
+                }
+                writer.push_str(")");
+            }
         }
         Ok(())
+    }
+
+    /// Whether the receiver of a method needs parentheses: an operation, or
+    /// a value written as text that SurrealDB would read differently before
+    /// `.name()`: `-Infinity.len()` negates `Infinity.len()`, `1..3.x()`
+    /// calls the method on `3`, and an open record-id range fails to parse
+    /// (`person:1...x()`).
+    fn is_grouped_receiver(&self, writer: &SqlWriter) -> bool {
+        let value = match &self.node {
+            Node::Inline(value) => value,
+            Node::Value(value) if writer.inlines_values() => value,
+            _ => return self.is_operation(),
+        };
+        let text = SqlWriter::inlined_text(value);
+        matches!(value, Value::Range(_)) || text.starts_with('-') || text.ends_with("..")
+    }
+
+    /// Writes the expression as the whole value of a per-row clause, such
+    /// as a `SET` value or a `WHERE` condition, where a `RETURN` inside an
+    /// `IF` that is the whole value gives the `IF`'s value: such an `IF`
+    /// is allowed, and an enclosing `IF` used as a value doesn't count.
+    pub(crate) fn render_whole_value(
+        &self, writer: &mut SqlWriter, clause: &'static str,
+    ) -> Result<(), QueryError> {
+        let outer = writer.replace_if_value_clause(None);
+        writer.mark_whole_value();
+        let rendered = self.render(writer, clause);
+        writer.replace_if_value_clause(outer);
+        rendered
     }
 
     fn render_object(
@@ -656,11 +858,11 @@ impl Expr {
     /// Whether the expression may stand bare as a `RELATE` end or edge:
     /// SurrealDB's parser takes only a parameter, a statement or `( expr )`
     /// there. A bound value renders as a generated parameter, but as text
-    /// when `writer` inlines values; a nested statement brings its own
-    /// parentheses.
+    /// when `writer` inlines values; a nested statement and a group bring
+    /// their own parentheses.
     pub(crate) fn renders_bare_in_relate(&self, writer: &SqlWriter) -> bool {
         match self.node {
-            Node::Param(_) | Node::Subquery(_) => true,
+            Node::Param(_) | Node::Subquery { .. } | Node::Group(_) => true,
             Node::Value(_) => !writer.inlines_values(),
             _ => false,
         }
@@ -765,6 +967,7 @@ impl Sealed for Expr {
         reason = "only this crate implements or calls it; outside the crate the trait can't be named"
     )]
     fn render(&self, writer: &mut SqlWriter) -> Result<(), QueryError> {
+        writer.mark_whole_value();
         self.render_grouped(writer, "statement", self.starts_with_parameter_equals())
     }
 }
@@ -856,7 +1059,7 @@ impl fmt::Debug for Node {
                 .finish(),
             Self::Not(operand) => formatter.debug_tuple("Not").field(operand).finish(),
             Self::Raw(raw) => raw.fmt(formatter),
-            Self::Subquery(statement) => {
+            Self::Subquery { statement, .. } => {
                 formatter.debug_tuple("Subquery").field(statement).finish()
             }
             Self::Object(pairs) => formatter
@@ -864,6 +1067,17 @@ impl fmt::Debug for Node {
                 .entries(pairs.iter().map(|(key, value)| (key, value)))
                 .finish(),
             Self::Array(items) => formatter.debug_list().entries(items).finish(),
+            Self::Group(inner) => formatter.debug_tuple("Group").field(inner).finish(),
+            Self::Method {
+                receiver,
+                name,
+                args,
+            } => formatter
+                .debug_struct("Method")
+                .field("receiver", receiver)
+                .field("name", name)
+                .field("args", args)
+                .finish(),
         }
     }
 }
@@ -1986,5 +2200,147 @@ mod tests {
     fn an_object_or_array_needs_parentheses_in_relate() {
         assert!(!bare_in_relate(&Expr::object([("a", 1)])));
         assert!(!bare_in_relate(&Expr::array([1])));
+    }
+
+    #[test]
+    fn a_group_renders_its_value_in_one_pair_of_parentheses() {
+        assert_unbound(
+            &Expr::group(Expr::field("items").part("tags")).index(0),
+            "(items.tags)[0]",
+        );
+        assert_unbound(&Expr::group(Expr::group(Expr::field("a"))), "(a)");
+        let subquery = Expr::subquery(crate::query::Select::all().from("person"));
+        assert_unbound(&Expr::group(subquery), "(SELECT * FROM person)");
+        assert_unbound(&Expr::group(Raw::new("1 + 2")).part("x"), "(1 + 2).x");
+        let grouped_sum = Expr::group(Expr::field("a") + Expr::field("b")) * Expr::field("c");
+        assert_unbound(&grouped_sum, "(a + b) * c");
+        assert_unbound(
+            &Expr::group(Expr::param("a").part("b")).call_method("len"),
+            "($a.b).len()",
+        );
+    }
+
+    #[test]
+    fn an_error_inside_a_group_names_the_clause_the_group_sits_in() {
+        let error = built(&Expr::group(Expr::field(""))).unwrap_err();
+        assert_eq!(error.to_string(), "empty field path in `where`");
+    }
+
+    #[test]
+    fn a_group_renders_bare_in_relate() {
+        assert!(Expr::group(Expr::field("a")).renders_bare_in_relate(&SqlWriter::new()));
+    }
+
+    #[test]
+    fn method_values_number_in_text_order_receiver_first() {
+        let expr = Expr::value("a,b")
+            .method("split", [","])
+            .method("slice", [Expr::value(0), Expr::value(1)]);
+        let query = built(&expr).unwrap();
+        assert_eq!(query.sql(), "$qb_0.`split`($qb_1).slice($qb_2, $qb_3)");
+        assert_eq!(
+            query.variables(),
+            &variables(vec![
+                ("qb_0", "a,b".into_value()),
+                ("qb_1", ",".into_value()),
+                ("qb_2", 0_i64.into_value()),
+                ("qb_3", 1_i64.into_value()),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_method_receiver_is_grouped_only_when_its_text_needs_it() {
+        let cases = [
+            (Expr::field("a") + 1_i64, false, "(a + $qb_0).len()"),
+            (!Expr::field("a"), false, "(!a).len()"),
+            (Expr::from(Raw::new("a")), false, "(a).len()"),
+            (Expr::inline(-5_i64), false, "(-5).len()"),
+            (Expr::inline(f64::NEG_INFINITY), false, "(-Infinity).len()"),
+            (
+                Expr::inline(crate::types::Range::from(1_i64..3)),
+                false,
+                "(1..3).len()",
+            ),
+            (Expr::inline(5_i64), false, "5.len()"),
+            (
+                Expr::inline(RecordId::new(
+                    "person",
+                    crate::types::RecordIdKeyRange::from(1_i64..),
+                )),
+                false,
+                "(person:1..).len()",
+            ),
+            (
+                Expr::inline(RecordId::new(
+                    "person",
+                    crate::types::RecordIdKeyRange::from(1_i64..3),
+                )),
+                false,
+                "person:1..3.len()",
+            ),
+            (Expr::inline("-a"), false, "'-a'.len()"),
+            (Expr::field("a"), false, "a.len()"),
+            (Expr::param("a"), false, "$a.len()"),
+            (Expr::call("time::now"), false, "time::now().len()"),
+            (Expr::value(-5_i64), false, "$qb_0.len()"),
+            (Expr::value(-5_i64), true, "(-5).len()"),
+            (Expr::value(5_i64), true, "5.len()"),
+        ];
+        for (receiver, inline, expected) in cases {
+            let mut writer = if inline {
+                SqlWriter::from_options(BuildOptions::new().inline_trusted_values()).unwrap()
+            } else {
+                SqlWriter::new()
+            };
+            receiver
+                .call_method("len")
+                .render(&mut writer, "where")
+                .unwrap();
+            assert_eq!(writer.finish().sql(), expected);
+        }
+    }
+
+    #[test]
+    fn method_names_are_escaped_like_field_parts() {
+        for (name, expected) in [
+            ("len", "a.len()"),
+            ("uppercase", "a.`uppercase`()"),
+            ("SELECT", "a.`SELECT`()"),
+            ("NaN", "a.`NaN`()"),
+            ("Infinity", "a.`Infinity`()"),
+            ("nan", "a.nan()"),
+            ("odd-name", "a.`odd-name`()"),
+            ("back`tick", "a.`back\\`tick`()"),
+        ] {
+            assert_unbound(&Expr::field("a").call_method(name), expected);
+        }
+    }
+
+    #[test]
+    fn an_empty_method_name_fails_naming_the_clause() {
+        let error = built(&Expr::field("a").call_method("")).unwrap_err();
+        assert_eq!(
+            error,
+            QueryError::EmptyName {
+                kind: "method name",
+                input: String::new(),
+                clause: "where"
+            }
+        );
+    }
+
+    #[test]
+    fn debug_of_a_group_and_a_method_hides_bound_values() {
+        let expr = Expr::group(Expr::value("secret")).method("concat", ["hidden"]);
+        let printed = format!("{expr:?}");
+        assert!(
+            !printed.contains("secret") && !printed.contains("hidden"),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("Group") && printed.contains("concat"),
+            "{printed}"
+        );
     }
 }

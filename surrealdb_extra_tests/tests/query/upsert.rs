@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use surrealdb::Surreal;
 use surrealdb::engine::local::Db;
-use surrealdb_extra::query::{Expr, QueryError, Returning, Select, Selection, Target, Upsert};
+use surrealdb_extra::query::{
+    Expr, Field, QueryError, Returning, Select, Selection, Target, Upsert,
+};
 use surrealdb_extra::types::{Array, RecordId, SurrealValue, Value, object};
 
 use crate::embedded_db::{
@@ -574,4 +576,90 @@ fn upsert_is_send_and_sync_in_each_data_state() {
     assert_send_sync(&Upsert::new("p").set("a", 1));
     assert_send_sync(&Upsert::new("p").unset(["a"]));
     assert_send_sync(&Upsert::new("p").merge(object! { a: 1_i64 }));
+}
+
+#[test]
+fn each_document_method_takes_an_expression() {
+    run(async {
+        let db = seeded().await?;
+        let merge = Upsert::new(person(1)).merge(Expr::object([("n", Expr::field("n") + 10)]));
+        let query = merge.clone().build()?;
+        assert_eq!(query.sql(), "UPSERT $qb_0 MERGE { n: n + $qb_1 }");
+        assert_variables(&query, &[person(1).into_value(), 10_i64.into_value()]);
+        db.query(query.sql())
+            .bind(query.variables().clone())
+            .await?
+            .check()?;
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { n: 11_i64, name: "p1", tags: ["a"] }.into_value()
+        );
+
+        let content = Upsert::new(person(2)).content(Expr::object([("n", Expr::value(2) * 3)]));
+        let query = content.build()?;
+        assert_eq!(query.sql(), "UPSERT $qb_0 CONTENT { n: $qb_1 * $qb_2 }");
+        db.query(query.sql())
+            .bind(query.variables().clone())
+            .await?
+            .check()?;
+        assert_eq!(
+            record(&db, person(2)).await?,
+            object! { n: 6_i64 }.into_value()
+        );
+
+        let replace =
+            Upsert::new(person(1)).replace(Expr::object([("name", Expr::field("name") + "!")]));
+        let query = replace.build()?;
+        assert_eq!(query.sql(), "UPSERT $qb_0 REPLACE { name: name + $qb_1 }");
+        db.query(query.sql())
+            .bind(query.variables().clone())
+            .await?
+            .check()?;
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { name: "p1!" }.into_value()
+        );
+
+        let operation = Expr::object([
+            ("op", Expr::value("add")),
+            ("path", Expr::value("/seen")),
+            ("value", Expr::field("name")),
+        ]);
+        let patch = Upsert::new(person(1)).patch(Expr::array([operation]));
+        let query = patch.build()?;
+        assert_eq!(
+            query.sql(),
+            "UPSERT $qb_0 PATCH [{ op: $qb_1, path: $qb_2, value: name }]"
+        );
+        db.query(query.sql())
+            .bind(query.variables().clone())
+            .await?
+            .check()?;
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { name: "p1!", seen: "p1!" }.into_value()
+        );
+        Ok(())
+    });
+}
+
+#[test]
+fn content_with_a_field_replaces_the_record_with_that_field() {
+    run(async {
+        let db = seeded().await?;
+        db.query("UPDATE person:1 SET sub = { n: 5, x: 'y' }")
+            .await?
+            .check()?;
+        let query = Upsert::new(person(1)).content(Field::new("sub")).build()?;
+        assert_eq!(query.sql(), "UPSERT $qb_0 CONTENT sub");
+        db.query(query.sql())
+            .bind(query.variables().clone())
+            .await?
+            .check()?;
+        assert_eq!(
+            record(&db, person(1)).await?,
+            object! { n: 5_i64, x: "y" }.into_value()
+        );
+        Ok(())
+    });
 }
