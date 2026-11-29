@@ -16,7 +16,7 @@ need the `surrealdb` SDK just for the types. Its users are Rust developers who
 talk to SurrealDB.
 
 ## Tech stack
-- Rust, edition 2024, a Cargo workspace (`resolver = "2"`), version 0.15.0.
+- Rust, edition 2024, a Cargo workspace (`resolver = "2"`), version 0.16.0.
 - `surrealdb-types` 4.0: the only required runtime dependency of the
   published crate.
 - `surrealdb` 4.0: an optional dependency of the published crate, behind its
