@@ -283,7 +283,7 @@ fn a_return_in_an_if_assigned_by_let_fails_to_build_naming_let() {
     );
     assert_eq!(
         error.to_string(),
-        "`RETURN` inside an `IF` used as a value in `let` ends the whole statement; \
+        "`RETURN` inside an `IF` used as a value in `let` ends the enclosing statement or clause value; \
          end the branch with the value instead"
     );
 }
@@ -520,7 +520,7 @@ fn a_return_in_an_if_used_as_a_value_fails_naming_the_clause_it_sits_in() {
         assert_eq!(
             error.to_string(),
             format!(
-                "`RETURN` inside an `IF` used as a value in `{clause}` ends the whole statement; \
+                "`RETURN` inside an `IF` used as a value in `{clause}` ends the enclosing statement or clause value; \
                  end the branch with the value instead"
             )
         );

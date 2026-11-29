@@ -207,7 +207,7 @@ impl fmt::Display for QueryError {
             }
             Self::ReturnInValue { clause } => write!(
                 formatter,
-                "`RETURN` inside an `IF` used as a value in `{clause}` ends the whole statement; \
+                "`RETURN` inside an `IF` used as a value in `{clause}` ends the enclosing statement or clause value; \
                  end the branch with the value instead"
             ),
             Self::RowLength {
